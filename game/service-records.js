@@ -2,7 +2,19 @@
 import { ACE_KILLS, FACTIONS } from './constants.js';
 
 export const SERVICE_RETENTION = Object.freeze({ engagements: 50, milestones: 24 });
-const copy = (value) => structuredClone(value);
+const copy = (value) => {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) out[i] = copy(value[i]);
+    return out;
+  }
+  const out = {};
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) out[key] = copy(value[key]);
+  }
+  return out;
+};
 export const fleetSnapshot = (ships) => ships.map((ship) => Object.fromEntries(
   ['campaignShipId', 'id', 'name', 'faction', 'className', 'captain', 'status', 'shields', 'crew', 'systems', 'kills', 'shotsFired', 'prize', 'dronesLaunched']
     .filter((key) => ship[key] !== undefined).map((key) => [key, copy(ship[key])]),
@@ -59,41 +71,88 @@ export const prepareCampaignBattle = (campaign, game, battleId) => {
 
 /** Feed complete C2 batches before any journal truncation; repeated batches are harmless. */
 export const ingestBattleServiceRecords = (game, records = []) => {
-  if (!game?.serviceRecordState) return game;
-  if (!records.length && game.ships.every((ship) => game.serviceRecordState.identities[ship.id])) return game;
-  const state = copy(game.serviceRecordState);
-  const ships = game.ships.map((ship) => {
-    state.identities[ship.id] ??= `hull-${state.nextShipId++}`;
-    return ship.campaignShipId === state.identities[ship.id] ? ship : { ...ship, campaignShipId: state.identities[ship.id] };
-  });
-  for (const event of records) {
-    if (event.battleId !== state.battleId) continue;
+  const prev = game?.serviceRecordState;
+  if (!prev) return game;
+  let needShipUpdate = false;
+  let needNewIdentity = false;
+  for (let i = 0; i < game.ships.length; i += 1) {
+    const ship = game.ships[i];
+    const knownId = prev.identities[ship.id];
+    if (!knownId) {
+      needNewIdentity = true;
+      needShipUpdate = true;
+      break;
+    }
+    if (ship.campaignShipId !== knownId) needShipUpdate = true;
+  }
+  let hasFreshRecord = false;
+  for (let i = 0; i < records.length; i += 1) {
+    const event = records[i];
+    if (event.battleId !== prev.battleId) continue;
     const serial = Number(event.eventId?.split(':e').at(-1));
-    if (!Number.isInteger(serial) || serial <= state.lastEvent) continue;
-    state.lastEvent = serial;
-    const towActorId = state.identities[event.actorId];
+    if (Number.isInteger(serial) && serial > prev.lastEvent) {
+      hasFreshRecord = true;
+      break;
+    }
+  }
+  if (!needShipUpdate && !hasFreshRecord) return game;
+
+  const identities = needNewIdentity ? { ...prev.identities } : prev.identities;
+  let nextShipId = prev.nextShipId;
+  let ships = game.ships;
+  if (needShipUpdate) {
+    ships = game.ships.map((ship) => {
+      if (!identities[ship.id]) identities[ship.id] = `hull-${nextShipId++}`;
+      return ship.campaignShipId === identities[ship.id] ? ship : { ...ship, campaignShipId: identities[ship.id] };
+    });
+  }
+
+  let lastEvent = prev.lastEvent;
+  let facts = prev.facts;
+  const clonedFacts = new Set();
+  const editableFact = (id) => {
+    if (facts === prev.facts) facts = { ...prev.facts };
+    if (!clonedFacts.has(id)) {
+      facts[id] = facts[id] ? copy(facts[id]) : { counts: {}, milestones: [], olderMilestones: 0 };
+      clonedFacts.add(id);
+    }
+    return facts[id];
+  };
+  let entryIds = null;
+  const inEntryFleet = (id) => {
+    if (!entryIds) entryIds = new Set(prev.entryFleet.map((ship) => ship.campaignShipId));
+    return entryIds.has(id);
+  };
+
+  for (let i = 0; i < records.length; i += 1) {
+    const event = records[i];
+    if (event.battleId !== prev.battleId) continue;
+    const serial = Number(event.eventId?.split(':e').at(-1));
+    if (!Number.isInteger(serial) || serial <= lastEvent) continue;
+    lastEvent = serial;
+    const towActorId = identities[event.actorId];
     if (event.kind === 'destruction' && event.payload?.cause === 'tractor-collision' && event.payload?.creditedKill === true
       && towActorId && event.actor?.faction === FACTIONS.FEDERATION) {
-      const pending = state.facts[towActorId] ?? { counts: {}, milestones: [], olderMilestones: 0 };
+      const pending = editableFact(towActorId);
       pending.directTowKills = (pending.directTowKills ?? 0) + 1;
-      state.facts[towActorId] = pending;
     }
     const actorCounters = event.payload?.actorConsequences ?? (event.kind === 'action-resolution' ? event.payload?.consequences : null);
     const beforeKills = event.kind === 'ace' ? event.payload?.beforeKills : actorCounters?.before?.kills;
     const kills = event.kind === 'ace' ? event.payload?.kills : actorCounters?.after?.kills;
-    const actorId = state.identities[event.actorId];
+    const actorId = identities[event.actorId];
     if (actorId && event.actor?.faction === FACTIONS.FEDERATION && Number.isFinite(beforeKills) && beforeKills < ACE_KILLS && kills >= ACE_KILLS) {
-      const pending = state.facts[actorId] ?? { counts: {}, milestones: [], olderMilestones: 0 };
-      if (!pending.counts.ace) appendMilestone(pending, milestone('ace', event.actor,
-        { battleId: state.battleId, eventId: event.eventId, nodeId: state.nodeId, turn: state.turn, simTime: event.simTime }, { kills }));
-      state.facts[actorId] = pending;
+      const existing = facts[actorId];
+      if (!existing?.counts?.ace) {
+        const pending = editableFact(actorId);
+        appendMilestone(pending, milestone('ace', event.actor,
+          { battleId: prev.battleId, eventId: event.eventId, nodeId: prev.nodeId, turn: prev.turn, simTime: event.simTime }, { kills }));
+      }
     }
-    if (['destruction', 'vacancy'].includes(event.kind)) {
-      const id = state.identities[event.targetId];
-      if (id && (state.entryFleet.some((ship) => ship.campaignShipId === id) || state.facts[id]?.origin)) {
-        const pending = state.facts[id] ?? { counts: {}, milestones: [], olderMilestones: 0 };
+    if (event.kind === 'destruction' || event.kind === 'vacancy') {
+      const id = identities[event.targetId];
+      if (id && (inEntryFleet(id) || facts[id]?.origin)) {
+        const pending = editableFact(id);
         pending.terminal = { eventId: event.eventId, cause: event.payload?.cause ?? 'unknown', actor: event.actor ? historicalLabel(event.actor) : null, hullStatus: event.kind === 'destruction' ? 'destroyed' : 'vacant' };
-        state.facts[id] = pending;
       }
       continue;
     }
@@ -101,21 +160,23 @@ export const ingestBattleServiceRecords = (game, records = []) => {
     let fact;
     if (event.kind === 'capture' && event.payload?.toFaction === FACTIONS.FEDERATION) {
       if (['Merchant', 'Drone', 'Starbase'].includes(event.target?.className)) continue;
-      id = state.identities[event.targetId];
-      const known = state.entryFleet.some((ship) => ship.campaignShipId === id) || Boolean(state.facts[id]?.origin);
+      id = identities[event.targetId];
+      const known = inEntryFleet(id) || Boolean(facts[id]?.origin);
       fact = milestone(known ? 'recaptured' : 'captured', event.payload.after ?? event.target,
-        { battleId: state.battleId, eventId: event.eventId, nodeId: state.nodeId, turn: state.turn, simTime: event.simTime },
+        { battleId: prev.battleId, eventId: event.eventId, nodeId: prev.nodeId, turn: prev.turn, simTime: event.simTime },
         { fromFaction: event.payload.fromFaction });
     } else if (event.kind === 'rescue' && event.payload?.qualifying === true && event.actor?.faction === FACTIONS.FEDERATION) {
-      id = state.identities[event.actorId];
-      fact = milestone('rescue', event.actor, { battleId: state.battleId, eventId: event.eventId, nodeId: state.nodeId, turn: state.turn, simTime: event.simTime }, { rescued: historicalLabel(event.target ?? {}), qualifying: true });
+      id = identities[event.actorId];
+      fact = milestone('rescue', event.actor, { battleId: prev.battleId, eventId: event.eventId, nodeId: prev.nodeId, turn: prev.turn, simTime: event.simTime }, { rescued: historicalLabel(event.target ?? {}), qualifying: true });
     }
     if (!id || !fact) continue;
-    const pending = state.facts[id] ?? { counts: {}, milestones: [], olderMilestones: 0 };
+    const pending = editableFact(id);
     appendMilestone(pending, fact);
     if (fact.kind === 'captured' && !pending.origin) pending.origin = copy(fact);
-    state.facts[id] = pending;
   }
+  const state = (identities === prev.identities && facts === prev.facts && lastEvent === prev.lastEvent && nextShipId === prev.nextShipId)
+    ? prev
+    : { ...prev, identities, facts, lastEvent, nextShipId };
   return { ...game, ships, serviceRecordState: state };
 };
 

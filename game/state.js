@@ -853,8 +853,11 @@ export const strongestFederation = (game, excludeId) => {
   return [...pool].sort((a, b) => (b.shields + b.crew) - (a.shields + a.crew) || a.id.localeCompare(b.id))[0];
 };
 
-const templateFor = (ship) => Object.values(SHIP_TEMPLATES)
-  .find((template) => template.className === ship?.className);
+const TEMPLATE_BY_CLASS = Object.freeze(Object.fromEntries(
+  Object.values(SHIP_TEMPLATES).map((template) => [template.className, template]),
+));
+
+const templateFor = (ship) => (ship?.className ? TEMPLATE_BY_CLASS[ship.className] : undefined);
 
 export const shieldCapacity = (ship) => templateFor(ship)?.shields ?? ship?.shields ?? 0;
 export const crewCapacity = (ship) => templateFor(ship)?.crew ?? ship?.crew ?? 0;
@@ -1058,9 +1061,15 @@ export const templateSystems = (ship) => {
  * where no node is ever held.
  */
 const relayPowerBonus = (game, ship) => {
-  if (!game?.held || !ship) return 0;
-  const nodes = (game.terrain ?? []).filter((feature) => feature.type === 'relay' && game.held[feature.id] === ship.faction);
-  return nodes.length * TERRAIN.relayPowerBonus;
+  const held = game?.held;
+  const terrain = game?.terrain;
+  if (!held || !ship || !terrain || terrain.length === 0) return 0;
+  let count = 0;
+  for (let i = 0; i < terrain.length; i += 1) {
+    const feature = terrain[i];
+    if (feature.type === 'relay' && held[feature.id] === ship.faction) count += 1;
+  }
+  return count * TERRAIN.relayPowerBonus;
 };
 
 /**
@@ -1074,7 +1083,8 @@ export const reactorOutput = (ship, game = null) => systemUnits(ship, 'reactor')
 const clampAllocation = (allocation, budget) => {
   const out = {};
   let spent = 0;
-  for (const sink of POWER_SINKS) {
+  for (let i = 0; i < POWER_SINKS.length; i += 1) {
+    const sink = POWER_SINKS[i];
     const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
     const value = Math.min(want, Math.max(0, budget - spent));
     out[sink] = value;
@@ -1083,8 +1093,30 @@ const clampAllocation = (allocation, budget) => {
   return out;
 };
 
+const allocatedSink = (allocation, budget, targetSink) => {
+  let spent = 0;
+  for (let i = 0; i < POWER_SINKS.length; i += 1) {
+    const sink = POWER_SINKS[i];
+    const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
+    const value = Math.min(want, Math.max(0, budget - spent));
+    if (sink === targetSink) return value;
+    spent += value;
+  }
+  return 0;
+};
+
 /** Clamp a requested allocation to a hull's reactor budget, relay bonus included. */
 export const clampPowerAllocation = (allocation, ship, game = null) => clampAllocation(allocation, reactorOutput(ship, game));
+
+const rawPowerSource = (game, ship) => {
+  const stored = game?.power?.[ship?.id];
+  if (stored) return stored;
+  if (game?.reimagined && ship && ship.id !== game.playerShipId) {
+    const profile = POWER.profiles?.[ship.faction];
+    if (profile) return profile;
+  }
+  return POWER.need;
+};
 
 /**
  * The allocation a hull is running: its stored one if the player set it, otherwise an
@@ -1093,16 +1125,7 @@ export const clampPowerAllocation = (allocation, ship, game = null) => clampAllo
  * default — each sink at its need, so an untouched hull runs every sink at 1.0x. The
  * result is always clamped to the hull's live reactor budget, so damage shrinks it.
  */
-export const powerAllocation = (game, ship) => {
-  const budget = reactorOutput(ship, game);
-  const stored = game?.power?.[ship?.id];
-  if (stored) return clampAllocation(stored, budget);
-  if (game?.reimagined && ship && ship.id !== game.playerShipId) {
-    const profile = POWER.profiles?.[ship.faction];
-    if (profile) return clampAllocation(profile, budget);
-  }
-  return clampAllocation(POWER.need, budget);
-};
+export const powerAllocation = (game, ship) => clampAllocation(rawPowerSource(game, ship), reactorOutput(ship, game));
 
 /**
  * A sink's effectiveness multiplier: `allocated / need`, clamped to `[0, overcharge]`.
@@ -1113,7 +1136,8 @@ export const powerEffect = (game, ship, sink) => {
   if (!game?.reimagined) return 1;
   const need = POWER.need[sink] ?? 0;
   if (need <= 0) return 1;
-  return Math.min(POWER.overcharge, (powerAllocation(game, ship)[sink] ?? 0) / need) * manningEffect(game, ship, sink);
+  const allocated = allocatedSink(rawPowerSource(game, ship), reactorOutput(ship, game), sink);
+  return Math.min(POWER.overcharge, allocated / need) * manningEffect(game, ship, sink);
 };
 
 /**
@@ -1517,10 +1541,10 @@ export const ensureScars = (game) => {
  * hull is moved exactly as before, so a classic move stays
  * byte-identical.
  */
-export const applyHeading = (game, ship, x, y) => {
+export const applyHeading = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
   const moved = { ...ship, x, y };
   if (!hasArcs(game, ship) || (ship.x === x && ship.y === y)) return moved;
-  return { ...moved, facing: turnToward(ship.facing, bearingDeg(ship, moved), MANEUVER.turnRate) };
+  return { ...moved, facing: turnToward(ship.facing, bearingDeg(ship, moved), maxTurn) };
 };
 
 /**
@@ -1530,9 +1554,36 @@ export const applyHeading = (game, ship, x, y) => {
  * zero-displacement turn keeps the last heading. Slice 3: the turn is rate
  * limited like every other facing change.
  */
-export const facePoint = (game, ship, x, y) => {
+export const facePoint = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
   if (!hasArcs(game, ship) || (ship.x === x && ship.y === y)) return ship;
-  return { ...ship, facing: turnToward(ship.facing, bearingDeg(ship, { x, y }), MANEUVER.turnRate) };
+  return { ...ship, facing: turnToward(ship.facing, bearingDeg(ship, { x, y }), maxTurn) };
+};
+
+/**
+ * Signed shortest angular difference from `from` to `to` in (-180, 180].
+ * Positive turns clockwise (increasing degrees); negative turns counter-clockwise.
+ */
+export const shortestAngleDelta = (from, to) => {
+  let delta = normalizeDegrees(to - from);
+  if (delta > 180) delta -= 360;
+  return delta;
+};
+
+/**
+ * Remaining helm turn allowance (in degrees) for `ship` in the current stardate.
+ * Reimagined hulls of the line turn at most `MANEUVER.turnRate` (120°) per
+ * stardate across both helm orders and maneuvers. Returns null outside Reimagined
+ * or for drones (which carry no facing); classic ships never gain any turn-budget
+ * state.
+ */
+export const turnBudgetRemaining = (game, ship) => {
+  if (!hasArcs(game, ship)) return null;
+  const entry = game?.turnBudget?.[ship.id];
+  if (!entry) return MANEUVER.turnRate;
+  const budget = Number.isFinite(entry.budget) ? Math.max(0, Math.min(MANEUVER.turnRate, entry.budget)) : MANEUVER.turnRate;
+  const origin = Number.isFinite(entry.origin) ? normalizeDegrees(entry.origin) : facingOf(game, ship);
+  const used = Math.abs(shortestAngleDelta(origin, facingOf(game, ship)));
+  return Math.max(0, Math.round(budget - used));
 };
 
 /**
@@ -1542,9 +1593,9 @@ export const facePoint = (game, ship, x, y) => {
  * flanks, and disengages positional again. Pure integer degrees, no RNG.
  */
 export const turnToward = (facing, bearing, degrees) => {
-  let delta = normalizeDegrees(bearing - facing);
-  if (delta > 180) delta -= 360;
-  return Math.round(normalizeDegrees(facing + Math.max(-degrees, Math.min(degrees, delta))));
+  const delta = shortestAngleDelta(facing, bearing);
+  const limit = Math.max(0, degrees);
+  return Math.round(normalizeDegrees(facing + Math.max(-limit, Math.min(limit, delta))));
 };
 
 /**
@@ -1555,7 +1606,7 @@ export const turnToward = (facing, bearing, degrees) => {
  * destination, which is the pop the round-31 play-test caught. Drones have no
  * facing; a zero-displacement plot keeps the last heading.
  */
-export const plotCourse = (game, ship, x, y) => ({ ...facePoint(game, ship, x, y), dest: { x, y } });
+export const plotCourse = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => ({ ...facePoint(game, ship, x, y, maxTurn), dest: { x, y } });
 
 /**
  * The friendly starbase this hull is docked at, if any — close enough, and healthy

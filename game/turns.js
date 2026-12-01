@@ -95,28 +95,41 @@ const recordRuleChanges = (before, after, cause) => {
   const record = (kind, fields) => {
     game = emitBattleRecord(game, { kind, source: 'system', actionId: null, ...fields });
   };
-  for (const ship of before.ships) {
-    const next = getShip(after, ship.id);
-    if (!next) continue;
-    const consequences = shipConsequences(ship, next);
-    if (cause !== 'faction-capitulation' && ship.status !== next.status && ['destroyed', 'vacant', 'surrendered'].includes(next.status)) {
-      const kind = next.status === 'destroyed' ? 'destruction'
-        : next.status === 'surrendered' || cause === 'disabled' ? 'surrender' : 'vacancy';
-      record(kind, {
-        target: snapshotShip(ship), payload: { cause, consequences },
-      });
-    }
-    if (cause === 'dockyard' || cause === 'reactor-regeneration') {
-      const systems = Object.fromEntries(Object.keys(next.systems).map((key) => [key, next.systems[key] - ship.systems[key]]).filter(([, gain]) => gain > 0));
-      const shields = next.shields - ship.shields;
-      const crew = next.crew - ship.crew;
-      if (shields > 0 || crew > 0 || Object.keys(systems).length) {
-        const base = cause === 'dockyard' ? dockedAt(before, ship) : null;
-        if (base) record('docking', { actor: snapshotShip(ship), target: snapshotShip(base), payload: { cause } });
-        record('repair', {
-          actor: snapshotShip(ship), ...(base ? { target: snapshotShip(base) } : {}),
-          payload: { cause, shields, crew, systems, consequences },
+  if (before.ships !== after.ships) {
+    const afterById = new Map(after.ships.map((ship) => [ship.id, ship]));
+    for (const ship of before.ships) {
+      const next = afterById.get(ship.id);
+      if (!next || next === ship) continue;
+      let consequences = null;
+      if (cause !== 'faction-capitulation' && ship.status !== next.status && ['destroyed', 'vacant', 'surrendered'].includes(next.status)) {
+        consequences = shipConsequences(ship, next);
+        const kind = next.status === 'destroyed' ? 'destruction'
+          : next.status === 'surrendered' || cause === 'disabled' ? 'surrender' : 'vacancy';
+        record(kind, {
+          target: snapshotShip(ship), payload: { cause, consequences },
         });
+      }
+      if (cause === 'dockyard' || cause === 'reactor-regeneration') {
+        const systems = {};
+        let hasSystems = false;
+        for (const key of Object.keys(next.systems)) {
+          const gain = next.systems[key] - ship.systems[key];
+          if (gain > 0) {
+            systems[key] = gain;
+            hasSystems = true;
+          }
+        }
+        const shields = next.shields - ship.shields;
+        const crew = next.crew - ship.crew;
+        if (shields > 0 || crew > 0 || hasSystems) {
+          consequences ??= shipConsequences(ship, next);
+          const base = cause === 'dockyard' ? dockedAt(before, ship) : null;
+          if (base) record('docking', { actor: snapshotShip(ship), target: snapshotShip(base), payload: { cause } });
+          record('repair', {
+            actor: snapshotShip(ship), ...(base ? { target: snapshotShip(base) } : {}),
+            payload: { cause, shields, crew, systems, consequences },
+          });
+        }
       }
     }
   }
@@ -205,7 +218,7 @@ const resolveAiAction = (game, shipId, plotDest = false) => {
   }, (prepared) => {
     let result = executeAiAction(prepared, shipId, action, plotDest);
     result = { ...result, game: recordOperationAssist(prepared, result.game, shipId, action) };
-    if (!['phasers', 'photons', 'ion', 'spread', 'self-destruct', 'tractor'].includes(result.type)) {
+    if (result.game.battleRecordState && !['phasers', 'photons', 'ion', 'spread', 'self-destruct', 'tractor'].includes(result.type)) {
       result = {
         ...result,
         game: emitBattleRecord(result.game, {
@@ -444,11 +457,12 @@ const executeAiAction = (startGame, shipId, action, plotDest = false) => {
         tow: { x: position.x, y: position.y, rate: pull / REALTIME.ticksPerStardate, remaining: pull,
           ...(game.reimagined && battleActionOf(game) ? { causal: battleActionOf(game) } : {}) },
       };
+      const replaced = replaceShip(game, towed);
       return {
-        game: emitBattleRecord(replaceShip(game, towed), {
+        game: replaced.battleRecordState ? emitBattleRecord(replaced, {
           kind: 'tractor-lock', target: snapshotShip(target),
           payload: { pull, result: 'hauling', destination: position, distressTow: target.encounter?.type === 'distress' && target.faction === actor.faction, consequences: shipConsequences(target, towed) },
-        }),
+        }) : replaced,
         messages: [
           `${actor.name} locks ${target.name} in a tractor beam.`,
           `Tractor beam good for ${pull} units pull. ${actor.name} is hauling ${target.name} toward ${Math.round(position.x)},${Math.round(position.y)}.`,
@@ -459,10 +473,11 @@ const executeAiAction = (startGame, shipId, action, plotDest = false) => {
     }
     // Round 23: a towed hull heads the way it was dragged (Reimagined only).
     const pulled = { ...applyHeading(game, target, position.x, position.y), tractorBy: actor.id };
-    const locked = emitBattleRecord(replaceShip(game, pulled), {
+    const replaced = replaceShip(game, pulled);
+    const locked = replaced.battleRecordState ? emitBattleRecord(replaced, {
       kind: 'tractor-lock', target: snapshotShip(target),
       payload: { pull, result: 'pulled', destination: position, distressTow: target.encounter?.type === 'distress' && target.faction === actor.faction, consequences: shipConsequences(target, pulled) },
-    });
+    }) : replaced;
     const moved = pulled.x !== target.x || pulled.y !== target.y;
     const collision = resolveCollision(locked, pulled, { towCauses: moved ? { [pulled.id]: battleActionOf(game) } : {} });
     // A tow that ends inside an asteroid field exposes the victim to a rock strike
@@ -592,8 +607,13 @@ const resolvePendingVolleys = (startGame) => {
     log.push(...result.messages);
     events.push(...(result.events ?? []));
   }
+  let cleared = game;
+  if (game.turnBudget) {
+    const { turnBudget: _clearedTurnBudget, ...rest } = game;
+    cleared = rest;
+  }
   game = {
-    ...game,
+    ...cleared,
     pendingVolleys: {},
     playerActed: { move: false, volley: false },
     ships: game.ships.map((ship) => (ship.maneuvered ? { ...ship, maneuvered: false } : ship)),
@@ -734,13 +754,15 @@ const applySurrenderRules = (game) => {
     for (const ship of active) {
       events.push(terminalEvent('surrender', 'surrender', ship, { surrenderedTo: winner }));
     }
-    const stoodDown = next.ships.filter((ship) => isActive(ship) && ship.faction === faction);
+    const stoodDown = next.battleRecordState ? next.ships.filter((ship) => isActive(ship) && ship.faction === faction) : [];
     next = markFactionSurrendered(next, faction, winner);
-    for (const ship of stoodDown) {
-      next = emitBattleRecord(next, {
-        kind: 'surrender', source: 'system', actionId: null, target: snapshotShip(ship),
-        payload: { cause: 'faction-capitulation', surrenderedTo: winner, consequences: shipConsequences(ship, getShip(next, ship.id)) },
-      });
+    if (next.battleRecordState) {
+      for (const ship of stoodDown) {
+        next = emitBattleRecord(next, {
+          kind: 'surrender', source: 'system', actionId: null, target: snapshotShip(ship),
+          payload: { cause: 'faction-capitulation', surrenderedTo: winner, consequences: shipConsequences(ship, getShip(next, ship.id)) },
+        });
+      }
     }
     if (next.outcome) return { game: next, events };
   }
@@ -1213,6 +1235,24 @@ const resolveRealtimeBoundaryRules = (initialGame) => {
  * separation test.
  */
 export const separateOverlaps = (game) => {
+  const radius = REALTIME.collisionRadius;
+  const radiusSq = radius * radius;
+  const ships = game.ships;
+  let hasOverlap = false;
+  for (let i = 0; i < ships.length && !hasOverlap; i += 1) {
+    const a = ships[i];
+    if (a.status !== 'active') continue;
+    for (let j = i + 1; j < ships.length; j += 1) {
+      const b = ships[j];
+      if (b.status !== 'active') continue;
+      const dx = b.x - a.x;
+      if (dx >= radius || dx <= -radius) continue;
+      const dy = b.y - a.y;
+      if (dy >= radius || dy <= -radius) continue;
+      if (dx * dx + dy * dy < radiusSq) { hasOverlap = true; break; }
+    }
+  }
+  if (!hasOverlap) return game;
   const grid = game.gridSize ?? GRID_SIZE;
   let next = game;
   for (let pass = 0; pass < 3; pass += 1) {
@@ -1502,21 +1542,23 @@ const stepContinuumRules = (game) => {
   }
   // Completion is a rule fact at this sub-tick's endpoint. Captains may plot
   // another destination at the boundary; that does not erase this arrival.
-  for (const [kind, ids] of [['arrival', step.arrived], ['tow-complete', step.towsDone]]) {
-    for (const shipId of ids) {
-      const before = getShip(game, shipId);
-      const after = getShip(step.game, shipId);
-      const tow = kind === 'tow-complete';
-      next = emitBattleRecord(next, {
-        kind, source: 'system', actionId: null,
-        actor: snapshotShip(tow ? getShip(game, before.tractorBy) : before),
-        target: snapshotShip(before),
-        payload: {
-          cause: tow ? 'tractor-tow' : 'plotted-course',
-          destination: tow ? { x: before.tow.x, y: before.tow.y } : before.dest,
-          consequences: shipConsequences(before, after),
-        },
-      });
+  if (next.battleRecordState) {
+    for (const [kind, ids] of [['arrival', step.arrived], ['tow-complete', step.towsDone]]) {
+      for (const shipId of ids) {
+        const before = getShip(game, shipId);
+        const after = getShip(step.game, shipId);
+        const tow = kind === 'tow-complete';
+        next = emitBattleRecord(next, {
+          kind, source: 'system', actionId: null,
+          actor: snapshotShip(tow ? getShip(game, before.tractorBy) : before),
+          target: snapshotShip(before),
+          payload: {
+            cause: tow ? 'tractor-tow' : 'plotted-course',
+            destination: tow ? { x: before.tow.x, y: before.tow.y } : before.dest,
+            consequences: shipConsequences(before, after),
+          },
+        });
+      }
     }
   }
   // Ordnance flies and detonates against the field as it stood this sub-tick.
