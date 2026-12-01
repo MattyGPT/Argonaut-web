@@ -2,30 +2,32 @@
  * The sound layer: Web Audio rendering of the model `ui/audio-model.js` projects.
  *
  * This module owns no game knowledge. Every number it plays — the comms cutoff,
- * the hum pitch, the static pan, which impact voice to use — is handed to it by
- * the pure audio model, which reads authoritative state. That split is what makes
- * the mappings testable: `npm test` pins the numbers, and this file only turns
- * them into nodes.
+ * the comms resonance, the hum pitch, the static pan, which impact voice to use
+ * — is handed to it by the pure audio model, which reads authoritative state.
+ * That split is what makes the mappings testable: `npm test` pins the numbers,
+ * and this file only turns them into nodes.
  *
  * Three buses, per the V6 presentation contract: ambience, effects and alerts,
- * each with its own gain and all silenced by one effective mute. Volumes are a
+ * each with its own gain routed through a shared master limiter so stacked
+ * salvos never clip, and all silenced by one effective mute. Volumes are a
  * device preference held in localStorage by `app.js`, never a save field, and a
  * change to them consumes no gameplay randomness.
- *
- * At the default settings the effects and alerts buses sit at gain 1, so the
- * volleys, hits and klaxon a player already knows are unchanged; everything new
- * (the hum, the storm bed, the comms filter, the impact voices) arrives on top of
- * a soundtrack that was not re-mixed underneath them.
  *
  * Browser activation rules are respected by building nothing until a cue is
  * actually asked for, and by resuming a suspended context on each use — the
  * context is first created in response to a click, never at load.
  */
-import { AUDIO_BUSES, busGain } from './audio-model.js';
+import { AUDIO_BUSES, busGain, spatialPan } from './audio-model.js';
 
 const COMMS_CLEAR_HZ = 3400;
 /** Minimum gap between shield-surplus cues; the trickle lands most stardates. */
 const REGEN_GAP_MS = 4000;
+/** Click-free attack ramp (seconds) on short synthesized voices. */
+const ATTACK_S = 0.004;
+/** Warm lowpass filter for the bridge reactor hum. */
+const HUM_FILTER_HZ = 210;
+const HUM_FILTER_Q = 1.1;
+const NOISE_BUFFER_SECONDS = 2;
 
 let context = null;
 let graph = null;
@@ -43,28 +45,61 @@ const ctx = () => {
 /** Build the bus graph once, and re-apply the stored volumes to it. */
 const ensureGraph = (c) => {
   if (graph) return graph;
+  let master = c.destination;
+  let compressor = null;
+  if (c.createDynamicsCompressor) {
+    compressor = c.createDynamicsCompressor();
+    compressor.threshold.value = -12;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 6;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.15;
+    compressor.connect(c.destination);
+    master = compressor;
+  }
   const buses = {};
   for (const bus of AUDIO_BUSES) {
     const gain = c.createGain();
     gain.gain.value = busGain(settings, bus);
-    gain.connect(c.destination);
+    gain.connect(master);
     buses[bus] = gain;
   }
   // One shared lowpass for everything the radio carries, so a damaged receiver
-  // narrows every incoming line together rather than per-message.
+  // narrows and resonates every incoming line together rather than allocating
+  // throwaway filter nodes per message.
   const comms = c.createBiquadFilter();
   comms.type = 'lowpass';
   comms.frequency.value = COMMS_CLEAR_HZ;
   comms.Q.value = 0.7;
   comms.connect(buses.effects);
-  graph = { buses, comms };
+  graph = { buses, comms, compressor, sharedNoise: null };
   return graph;
+};
+
+/**
+ * Shared 2-second white-noise buffer cached on the graph, reused across all
+ * explosions, impacts, comms static, and ion-storm beds instead of allocating
+ * fresh Float32Arrays per cue. Presentation randomness only — never gameplay RNG.
+ */
+const getNoiseBuffer = (c) => {
+  const g = ensureGraph(c);
+  if (g.sharedNoise) return g.sharedNoise;
+  const frames = Math.max(1, Math.floor(c.sampleRate * NOISE_BUFFER_SECONDS));
+  const buffer = c.createBuffer(1, frames, c.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < frames; i += 1) data[i] = Math.random() * 2 - 1;
+  g.sharedNoise = buffer;
+  return buffer;
 };
 
 const tearDownHum = () => {
   if (!hum) return;
   try { hum.osc.stop(); } catch { /* already stopped */ }
+  try { hum.sub.stop(); } catch { /* already stopped */ }
   hum.osc.disconnect();
+  hum.sub.disconnect();
+  hum.filter.disconnect();
+  hum.subGain.disconnect();
   hum.gain.disconnect();
   hum = null;
 };
@@ -87,7 +122,13 @@ const tearDownAmbience = () => {
 
 const applySettings = () => {
   if (!graph) return;
-  for (const bus of AUDIO_BUSES) graph.buses[bus].gain.value = busGain(settings, bus);
+  const now = context?.currentTime ?? 0;
+  for (const bus of AUDIO_BUSES) {
+    const target = busGain(settings, bus);
+    const param = graph.buses[bus].gain;
+    if (param.setTargetAtTime) param.setTargetAtTime(target, now, 0.015);
+    else param.value = target;
+  }
   if (!busGain(settings, 'ambience')) tearDownAmbience();
 };
 
@@ -100,70 +141,106 @@ export const setAudioSettings = (next) => {
 
 export const getAudioSettings = () => ({ ...settings });
 
+const resolvePan = ({ pan = null, point = null, win = null } = {}) => {
+  if (Number.isFinite(pan)) return Math.max(-1, Math.min(1, pan));
+  if (point && win) return spatialPan(point, win);
+  return null;
+};
+
+const connectWithPan = (c, node, sink, pan) => {
+  const clamped = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : null;
+  if (clamped !== null && Math.abs(clamped) > 0.001 && c.createStereoPanner) {
+    const panner = c.createStereoPanner();
+    panner.pan.value = clamped;
+    node.connect(panner);
+    panner.connect(sink);
+  } else {
+    node.connect(sink);
+  }
+};
+
 /**
- * One short voice. `out` is the bus to land on (default effects); `cutoff` puts a
- * lowpass in the chain, which is how a damaged radio narrows a line.
+ * One short synthesized voice with a click-free attack ramp. `out` selects the
+ * destination bus or shared filter (default effects); `cutoff` + optional
+ * `resonance` inserts a lowpass filter in the voice chain.
  */
-const tone = (c, { type = 'sine', from = 440, to = from, duration = 0.1, gain = 0.04, delay = 0, out = null, cutoff = null, pan = null }) => {
+const tone = (c, {
+  type = 'sine',
+  from = 440,
+  to = from,
+  duration = 0.1,
+  gain = 0.04,
+  delay = 0,
+  out = null,
+  cutoff = null,
+  resonance = null,
+  pan = null,
+}) => {
   const g = ensureGraph(c);
   const t0 = c.currentTime + delay;
+  const attack = Math.min(ATTACK_S, duration * 0.25);
   const osc = c.createOscillator();
   const amp = c.createGain();
   osc.type = type;
   osc.frequency.setValueAtTime(from, t0);
   if (to !== from) osc.frequency.exponentialRampToValueAtTime(Math.max(1, to), t0 + duration);
-  amp.gain.setValueAtTime(gain, t0);
+  amp.gain.setValueAtTime(0.0001, t0);
+  amp.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
   amp.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
   let node = osc;
   if (cutoff !== null) {
     const filter = c.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = cutoff;
+    if (Number.isFinite(resonance)) filter.Q.value = resonance;
     node.connect(filter);
     node = filter;
   }
   node.connect(amp);
-  const sink = out ?? g.buses.effects;
-  if (pan !== null && c.createStereoPanner) {
-    const panner = c.createStereoPanner();
-    panner.pan.value = pan;
-    amp.connect(panner);
-    panner.connect(sink);
-  } else {
-    amp.connect(sink);
-  }
+  connectWithPan(c, amp, out ?? g.buses.effects, pan);
   osc.start(t0);
   osc.stop(t0 + duration + 0.02);
 };
 
-const noiseBuffer = (c, duration, decay = true) => {
-  const frames = Math.max(1, Math.floor(c.sampleRate * duration));
-  const buffer = c.createBuffer(1, frames, c.sampleRate);
-  const data = buffer.getChannelData(0);
-  // Presentation randomness only: a non-gameplay source, never an authoritative
-  // stream, so no war is decided by the shape of this noise.
-  for (let i = 0; i < frames; i += 1) data[i] = (Math.random() * 2 - 1) * (decay ? 1 - i / frames : 1);
-  return buffer;
-};
-
-const noise = (c, { duration = 0.3, gain = 0.08, delay = 0, out = null, cutoff = null }) => {
+/**
+ * One short filtered noise burst drawing from the shared cached noise buffer,
+ * shaped with a click-free attack and optional stereo pan.
+ */
+const noise = (c, {
+  duration = 0.3,
+  gain = 0.08,
+  delay = 0,
+  out = null,
+  cutoff = null,
+  resonance = null,
+  pan = null,
+  decay = true,
+}) => {
   const g = ensureGraph(c);
   const t0 = c.currentTime + delay;
+  const attack = Math.min(ATTACK_S, duration * 0.25);
   const src = c.createBufferSource();
-  src.buffer = noiseBuffer(c, duration);
+  src.buffer = getNoiseBuffer(c);
+  src.loop = true;
   const amp = c.createGain();
-  amp.gain.value = gain;
+  amp.gain.setValueAtTime(0.0001, t0);
+  amp.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
+  if (decay) amp.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+  else amp.gain.setValueAtTime(Math.max(0.0002, gain), t0 + Math.max(attack, duration - attack));
   let node = src;
   if (cutoff !== null) {
     const filter = c.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = cutoff;
+    if (Number.isFinite(resonance)) filter.Q.value = resonance;
     node.connect(filter);
     node = filter;
   }
   node.connect(amp);
-  amp.connect(out ?? g.buses.effects);
-  src.start(t0);
+  connectWithPan(c, amp, out ?? g.buses.effects, pan);
+  const offset = Math.random() * Math.max(0, NOISE_BUFFER_SECONDS - 0.25);
+  src.start(t0, offset);
+  src.stop(t0 + duration + 0.02);
 };
 
 export const stopAmbience = tearDownAmbience;
@@ -207,27 +284,44 @@ export const updateAmbience = (enabled, params = {}) => {
     const g = ensureGraph(c);
     if (engine?.audible && engine.frequency > 0) {
       if (!hum) {
+        // Warm bridge thrum: lowpass-filtered sawtooth body (~210 Hz, Q 1.1)
+        // layered with a subtle sub-octave sine so the reactor reads as weight
+        // rather than harsh upper-harmonic buzz.
         const osc = c.createOscillator();
+        const sub = c.createOscillator();
+        const filter = c.createBiquadFilter();
+        const subGain = c.createGain();
         const gain = c.createGain();
         osc.type = 'sawtooth';
         osc.frequency.value = engine.frequency;
+        sub.type = 'sine';
+        sub.frequency.value = engine.frequency * 0.5;
+        filter.type = 'lowpass';
+        filter.frequency.value = HUM_FILTER_HZ;
+        filter.Q.value = HUM_FILTER_Q;
+        subGain.gain.value = 0.55;
         gain.gain.value = 0;
-        osc.connect(gain);
+        osc.connect(filter);
+        filter.connect(gain);
+        sub.connect(subGain);
+        subGain.connect(gain);
         gain.connect(g.buses.ambience);
         osc.start();
-        gain.gain.setTargetAtTime(0.022, c.currentTime, 0.4);
-        hum = { osc, gain };
+        sub.start();
+        gain.gain.setTargetAtTime(0.026, c.currentTime, 0.4);
+        hum = { osc, sub, filter, subGain, gain };
       } else {
         // Pitch is the allocation: overcharging the engines raises it, starving
         // them drops it. Glided rather than stepped so a dial change is smooth.
         hum.osc.frequency.setTargetAtTime(engine.frequency, c.currentTime, 0.25);
+        hum.sub.frequency.setTargetAtTime(engine.frequency * 0.5, c.currentTime, 0.25);
       }
     } else tearDownHum();
 
     if (storm?.present && storm.gain > 0) {
       if (!staticBed) {
         const src = c.createBufferSource();
-        src.buffer = noiseBuffer(c, 2, false);
+        src.buffer = getNoiseBuffer(c);
         src.loop = true;
         const filter = c.createBiquadFilter();
         filter.type = 'bandpass';
@@ -259,33 +353,97 @@ export const updateAmbience = (enabled, params = {}) => {
   }
 };
 
-/** The comms cutoff for a line, or 0 when the receiver cannot hear it at all. */
-const commsCutoff = (comms) => {
+/** Whether a comms model blocks reception outright. */
+const commsBlocked = (comms) => Boolean(comms && (comms.voice === 'blocked' || comms.gain <= 0));
+
+/** Update the shared radio lowpass filter's cutoff and resonance from the model. */
+const applyCommsFilter = (g, comms) => {
   if (!comms) return null;
-  if (comms.voice === 'blocked' || comms.gain <= 0) return 0;
-  return comms.cutoff;
+  g.comms.frequency.value = comms.cutoff;
+  g.comms.Q.value = Number.isFinite(comms.resonance) ? comms.resonance : 0.7;
+  return g.comms;
 };
 
-export const playEvent = (kind, enabled, { comms = null, out = null } = {}) => {
-  if (!enabled) return;
+/**
+ * Play a one-shot combat, alert, or bridge tactile cue.
+ * Optional `{ comms, out, pan, point, win }`:
+ *  - `comms`: routes through the shared radio filter (or silences if blocked);
+ *  - `out`: explicit bus name (`'ambience' | 'effects' | 'alerts'`);
+ *  - `pan` or `{ point, win }`: optional stereo positioning matching the camera.
+ */
+export const playEvent = (kind, enabled, { comms = null, out = null, pan = null, point = null, win = null } = {}) => {
+  if (!enabled || commsBlocked(comms)) return;
   const c = ctx();
   if (!c) return;
-  const cutoff = commsCutoff(comms);
-  if (cutoff === 0) return;
   try {
     const g = ensureGraph(c);
-    const sink = out ? g.buses[out] : null;
-    if (kind === 'phasers') tone(c, { type: 'sawtooth', from: 900, to: 140, duration: 0.18, gain: 0.05, out: sink, cutoff });
-    else if (kind === 'photons') tone(c, { type: 'square', from: 130, to: 55, duration: 0.22, gain: 0.06, out: sink, cutoff });
-    else if (kind === 'spread') { tone(c, { type: 'square', from: 150, to: 60, duration: 0.2, gain: 0.05, out: sink, cutoff }); tone(c, { type: 'sine', from: 80, to: 40, duration: 0.28, gain: 0.05, delay: 0.16, out: sink, cutoff }); }
-    else if (kind === 'ion') tone(c, { type: 'square', from: 1400, to: 300, duration: 0.16, gain: 0.04, out: sink, cutoff });
-    else if (kind === 'explosion') { noise(c, { duration: 0.4, gain: 0.1, out: sink, cutoff }); tone(c, { type: 'sine', from: 90, to: 40, duration: 0.3, gain: 0.06, out: sink, cutoff }); }
-    else if (kind === 'miss') tone(c, { type: 'sine', from: 320, to: 220, duration: 0.08, gain: 0.02, out: sink, cutoff });
-    else if (kind === 'klaxon') {
+    const useSharedComms = Boolean(comms && !out);
+    const sink = out ? g.buses[out] : useSharedComms ? applyCommsFilter(g, comms) : null;
+    const cutoff = comms && out ? comms.cutoff : null;
+    const resonance = comms && out ? comms.resonance : null;
+    const stereoPan = resolvePan({ pan, point, win });
+    const shared = { out: sink, cutoff, resonance, pan: stereoPan };
+
+    if (kind === 'phasers') {
+      tone(c, { type: 'sawtooth', from: 900, to: 140, duration: 0.18, gain: 0.05, ...shared });
+    } else if (kind === 'photons') {
+      tone(c, { type: 'square', from: 130, to: 55, duration: 0.22, gain: 0.06, ...shared });
+    } else if (kind === 'spread') {
+      tone(c, { type: 'square', from: 150, to: 60, duration: 0.2, gain: 0.05, ...shared });
+      tone(c, { type: 'sine', from: 80, to: 40, duration: 0.28, gain: 0.05, delay: 0.16, ...shared });
+    } else if (kind === 'ion') {
+      tone(c, { type: 'square', from: 1400, to: 300, duration: 0.16, gain: 0.04, ...shared });
+    } else if (kind === 'explosion') {
+      noise(c, { duration: 0.4, gain: 0.1, ...shared });
+      tone(c, { type: 'sine', from: 90, to: 40, duration: 0.3, gain: 0.06, ...shared });
+    } else if (kind === 'miss') {
+      tone(c, { type: 'sine', from: 320, to: 220, duration: 0.08, gain: 0.02, ...shared });
+    } else if (kind === 'klaxon') {
       // Two alternating wails, the way a red alert sounds rather than a beep.
-      tone(c, { type: 'triangle', from: 440, to: 330, duration: 0.3, gain: 0.05, out: sink ?? g.buses.alerts });
-      tone(c, { type: 'triangle', from: 440, to: 330, duration: 0.3, gain: 0.05, delay: 0.36, out: sink ?? g.buses.alerts });
-    } else tone(c, { type: 'sine', from: 520, duration: 0.06, gain: 0.03, out: sink, cutoff });
+      const alertBus = sink ?? g.buses.alerts;
+      tone(c, { type: 'triangle', from: 440, to: 330, duration: 0.3, gain: 0.05, out: alertBus });
+      tone(c, { type: 'triangle', from: 440, to: 330, duration: 0.3, gain: 0.05, delay: 0.36, out: alertBus });
+    } else if (kind === 'denied') {
+      // Soft low rejected-order thud: unmistakably refused without harshness.
+      tone(c, { type: 'triangle', from: 165, to: 112, duration: 0.075, gain: 0.032, out: sink, cutoff: cutoff ?? 520, resonance, pan: stereoPan });
+      tone(c, { type: 'triangle', from: 112, to: 82, duration: 0.085, gain: 0.022, delay: 0.045, out: sink, cutoff: cutoff ?? 440, resonance, pan: stereoPan });
+    } else if (kind === 'destruction') {
+      // Weighty hull-loss detonation: deep shockwave + filtered blast + metallic crunch.
+      noise(c, { duration: 0.65, gain: 0.11, out: sink, cutoff: cutoff ?? 950, resonance, pan: stereoPan });
+      tone(c, { type: 'sine', from: 96, to: 28, duration: 0.55, gain: 0.085, out: sink, cutoff, resonance, pan: stereoPan });
+      tone(c, { type: 'sawtooth', from: 210, to: 52, duration: 0.22, gain: 0.034, delay: 0.04, out: sink, cutoff: cutoff ?? 620, resonance, pan: stereoPan });
+    } else if (kind === 'surrender') {
+      // Solemn two-note descending chime on the alerts bus.
+      const alertBus = sink ?? g.buses.alerts;
+      tone(c, { type: 'triangle', from: 520, to: 490, duration: 0.18, gain: 0.035, out: alertBus, pan: stereoPan });
+      tone(c, { type: 'triangle', from: 390, to: 336, duration: 0.3, gain: 0.035, delay: 0.16, out: alertBus, pan: stereoPan });
+    } else if (kind === 'tractor') {
+      // Gravitic lock engagement: rising harmonic hum pulse.
+      tone(c, { type: 'triangle', from: 180, to: 310, duration: 0.22, gain: 0.032, out: sink, cutoff: cutoff ?? 1200, resonance, pan: stereoPan });
+      tone(c, { type: 'sine', from: 360, to: 620, duration: 0.18, gain: 0.018, delay: 0.02, out: sink, cutoff: cutoff ?? 1500, resonance, pan: stereoPan });
+    } else if (kind === 'drone') {
+      // Fighter bay catapult launch: brief air-whoosh + rapid ascending chirp.
+      noise(c, { duration: 0.12, gain: 0.035, out: sink, cutoff: cutoff ?? 1800, resonance, pan: stereoPan });
+      tone(c, { type: 'sawtooth', from: 380, to: 920, duration: 0.14, gain: 0.028, delay: 0.03, out: sink, cutoff: cutoff ?? 2200, resonance, pan: stereoPan });
+    } else if (kind === 'helm') {
+      // Crisp helm-turn ratchet detent.
+      tone(c, { type: 'triangle', from: 340, to: 420, duration: 0.045, gain: 0.022, out: sink, cutoff: cutoff ?? 1400, resonance, pan: stereoPan });
+    } else if (kind === 'stance') {
+      // Two-step tactical mode-switch blip.
+      tone(c, { type: 'sine', from: 460, to: 580, duration: 0.055, gain: 0.022, ...shared });
+    } else if (kind === 'reactor') {
+      // Subtle power-sink pip relay tick.
+      tone(c, { type: 'sine', from: 620, to: 680, duration: 0.038, gain: 0.018, ...shared });
+    } else if (kind === 'dockyard') {
+      // Warm harmonic repair chord shimmer.
+      tone(c, { type: 'sine', from: 440, to: 554, duration: 0.24, gain: 0.024, ...shared });
+      tone(c, { type: 'sine', from: 659, to: 880, duration: 0.26, gain: 0.02, delay: 0.07, ...shared });
+    } else if (kind === 'sensor') {
+      // Soft high-register sweep identification ping.
+      tone(c, { type: 'sine', from: 880, to: 1046, duration: 0.07, gain: 0.018, ...shared });
+    } else {
+      tone(c, { type: 'sine', from: 520, duration: 0.06, gain: 0.03, ...shared });
+    }
   } catch {
     /* optional sound */
   }
@@ -294,24 +452,27 @@ export const playEvent = (kind, enabled, { comms = null, out = null } = {}) => {
 export const playEffect = (kind, enabled, options) => playEvent(kind === 'hit' ? 'explosion' : kind, enabled, options);
 
 /**
- * A radio chirp for incoming fleet traffic, run through the comms filter so the
+ * A radio chirp for incoming fleet traffic, routed through the shared `graph.comms`
+ * filter with both cutoff and resonance (`Q`) driven by the model so the
  * receiver's condition is audible. Deliberately unlike the weapons cues: this is
  * a voice band, not an effect. The player's own ship's lines are not voiced here
  * — the rules already exempt them from radio damage, and they carry their own
  * weapon and impact cues.
  */
 export const playComms = (enabled, comms) => {
-  if (!enabled) return;
-  const cutoff = commsCutoff(comms);
-  if (cutoff === 0) return;
+  if (!enabled || commsBlocked(comms)) return;
   const c = ctx();
   if (!c) return;
   try {
-    tone(c, { type: 'square', from: 1200, to: 900, duration: 0.05, gain: 0.02, cutoff });
-    tone(c, { type: 'sine', from: 700, to: 520, duration: 0.09, gain: 0.022, delay: 0.06, cutoff });
+    const g = ensureGraph(c);
+    const commsOut = applyCommsFilter(g, comms) ?? g.comms;
+    tone(c, { type: 'square', from: 1200, to: 900, duration: 0.05, gain: 0.02, out: commsOut });
+    tone(c, { type: 'sine', from: 700, to: 520, duration: 0.09, gain: 0.022, delay: 0.06, out: commsOut });
     // Static in the gap, louder the worse the receiver — the same integrity
     // number that shortened the sentence makes the hiss between the words.
-    if (comms && comms.voice === 'degraded') noise(c, { duration: 0.14, gain: 0.03 * (1 - comms.reach), delay: 0.02, cutoff });
+    if (comms && comms.voice === 'degraded') {
+      noise(c, { duration: 0.14, gain: 0.03 * (1 - comms.reach), delay: 0.02, out: commsOut });
+    }
   } catch {
     /* optional sound */
   }
@@ -321,31 +482,39 @@ export const playComms = (enabled, comms) => {
  * The voice for a blow landed on the player's own hull. Arc-struck shields, a
  * volley walking through an already-gutted arc, and internal damage are three
  * different facts and sound like three different things; internal damage is
- * duller and centred, because it is happening inside the hull you are in.
+ * duller and always centred (`pan: 0`), because it is happening inside the hull
+ * you are in. Optional `{ pan, point, win }` pans exterior shield hits to match
+ * the tactical view.
  */
-export const playImpact = (enabled, impact) => {
+export const playImpact = (enabled, impact, { pan = null, point = null, win = null } = {}) => {
   if (!enabled || !impact) return;
   const c = ctx();
   if (!c) return;
   try {
+    const isInternal = impact.voice === 'internal' || Boolean(impact.internal);
+    const stereoPan = isInternal
+      ? 0
+      : resolvePan({ pan: Number.isFinite(pan) ? pan : impact.pan, point, win });
     if (impact.voice === 'arc') {
       // A live arc throwing the volley: bright, with a short shimmer.
-      tone(c, { type: 'triangle', from: 1800, to: 900, duration: 0.14, gain: 0.05, cutoff: impact.cutoff });
-      noise(c, { duration: 0.16, gain: 0.05, cutoff: impact.cutoff });
+      tone(c, { type: 'triangle', from: 1800, to: 900, duration: 0.14, gain: 0.05, cutoff: impact.cutoff, pan: stereoPan });
+      noise(c, { duration: 0.16, gain: 0.05, cutoff: impact.cutoff, pan: stereoPan });
     } else if (impact.voice === 'breached') {
       // The arc was already gone, so the volley walked through: hollower, and the
       // shield pool taking it sounds thinner than an arc doing its job.
-      tone(c, { type: 'sine', from: 420, to: 180, duration: 0.26, gain: 0.055, cutoff: impact.cutoff });
-      noise(c, { duration: 0.3, gain: 0.045, cutoff: impact.cutoff });
-    } else if (impact.voice === 'internal') {
+      tone(c, { type: 'sine', from: 420, to: 180, duration: 0.26, gain: 0.055, cutoff: impact.cutoff, pan: stereoPan });
+      noise(c, { duration: 0.3, gain: 0.045, cutoff: impact.cutoff, pan: stereoPan });
+    } else if (isInternal) {
       // Dull and close: a low thud with almost no top end, and no stereo spread.
-      tone(c, { type: 'sine', from: 120, to: 48, duration: 0.34, gain: 0.075, cutoff: impact.cutoff });
-      noise(c, { duration: 0.22, gain: 0.05, cutoff: impact.cutoff });
-      if (impact.crewLost > 0) tone(c, { type: 'triangle', from: 300, to: 200, duration: 0.4, gain: 0.03, delay: 0.1, cutoff: 900 });
+      tone(c, { type: 'sine', from: 120, to: 48, duration: 0.34, gain: 0.075, cutoff: impact.cutoff, pan: 0 });
+      noise(c, { duration: 0.22, gain: 0.05, cutoff: impact.cutoff, pan: 0 });
+      if (impact.crewLost > 0) {
+        tone(c, { type: 'triangle', from: 300, to: 200, duration: 0.4, gain: 0.03, delay: 0.1, cutoff: 900, pan: 0 });
+      }
     } else {
       // Positional damage on the total pool — a classic war, a drone, or splash.
-      tone(c, { type: 'sine', from: 600, to: 260, duration: 0.18, gain: 0.05, cutoff: impact.cutoff });
-      noise(c, { duration: 0.2, gain: 0.045, cutoff: impact.cutoff });
+      tone(c, { type: 'sine', from: 600, to: 260, duration: 0.18, gain: 0.05, cutoff: impact.cutoff, pan: stereoPan });
+      noise(c, { duration: 0.2, gain: 0.045, cutoff: impact.cutoff, pan: stereoPan });
     }
   } catch {
     /* optional sound */

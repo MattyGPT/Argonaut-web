@@ -6,7 +6,8 @@ import { enableBattleRecords } from '../game/battle-records.js';
 import { resolveComputerTurns } from '../game/turns.js';
 import {
   AUDIO_BUSES, DEFAULT_AUDIO_SETTINGS, audioAudible, audioStateText, busGain, commsModel,
-  engineHumModel, impactVoiceModel, parseAudioSettings, regenCueModel, stormStaticModel,
+  dockyardCueModel, engineHumModel, impactVoiceModel, parseAudioSettings, regenCueModel,
+  spatialPan, stormStaticModel,
 } from '../ui/audio-model.js';
 
 const own = (game) => getShip(game, game.playerShipId);
@@ -333,4 +334,50 @@ test('projecting the audio model consumes no gameplay randomness and changes no 
 
   assert.equal(game.randomStep, stepBefore, 'the seeded counter did not move');
   assert.equal(JSON.stringify(game), before, 'no authoritative field was written');
+});
+
+test('spatialPan projects world x into [-1, 1] and impactVoiceModel keeps internal damage centred', () => {
+  const win = { minX: 100, minY: 0, width: 200, height: 200 };
+  assert.equal(spatialPan({ x: 100, y: 50 }, win), -1, 'left edge pans full left');
+  assert.equal(spatialPan({ x: 200, y: 50 }, win), 0, 'window centre pans dead centre');
+  assert.equal(spatialPan({ x: 300, y: 50 }, win), 1, 'right edge pans full right');
+  assert.equal(spatialPan({ x: 500, y: 50 }, win), 1, 'off-screen right clamps to +1');
+  assert.equal(spatialPan({ x: -50, y: 50 }, win), -1, 'off-screen left clamps to -1');
+  assert.equal(spatialPan({ x: 25, y: 50 }, { minX: 0, minY: 0, size: 100 }), -0.5, 'classic square size window works');
+  assert.equal(spatialPan(null, win), 0, 'missing point defaults to centred');
+  assert.equal(spatialPan({ x: 250 }, null), 0, 'missing camera window defaults to centred');
+
+  const arcRecord = damageRecord({
+    payload: {
+      cause: 'phasers', arc: 'starboard',
+      consequences: { delta: { shields: -14, crew: 0, arcs: { starboard: -14 }, systems: {} } },
+    },
+  });
+  const pannedArc = impactVoiceModel(arcRecord, 'fed-flagship', { point: { x: 280, y: 50 }, win });
+  assert.ok(pannedArc.pan > 0.5, 'exterior arc hit pans toward its screen position');
+
+  const internalRecord = damageRecord({
+    payload: {
+      cause: 'photons', arc: 'starboard',
+      consequences: { delta: { shields: -20, crew: -1, arcs: { starboard: -5 }, systems: { engines: -1 } } },
+    },
+  });
+  const centredInternal = impactVoiceModel(internalRecord, 'fed-flagship', { point: { x: 280, y: 50 }, win });
+  assert.equal(centredInternal.voice, 'internal');
+  assert.equal(centredInternal.pan, 0, 'internal damage is always centred even when the volley came from starboard');
+});
+
+test('dockyardCueModel voices real starbase repairs on the command ship without overlapping reactor regen', () => {
+  const repair = {
+    kind: 'repair',
+    actorId: 'fed-flagship',
+    payload: { cause: 'dockyard', shields: 12, crew: 4, systems: { phasers: 1 } },
+  };
+  const cue = dockyardCueModel(repair, 'fed-flagship');
+  assert.deepEqual(cue, { voice: 'dockyard', shields: 12, crew: 4, systems: 1 });
+  assert.equal(dockyardCueModel(repair, 'other-ship'), null, 'another hull repairing does not sound your dockyard cue');
+  assert.equal(dockyardCueModel({ ...repair, payload: { cause: 'reactor-regeneration', shields: 5 } }, 'fed-flagship'), null,
+    'reactor regeneration stays separate from dockyard repair');
+  assert.equal(dockyardCueModel({ ...repair, payload: { cause: 'dockyard', shields: 0, crew: 0, systems: {} } }, 'fed-flagship'), null,
+    'an empty repair emits no cue');
 });
