@@ -1541,10 +1541,10 @@ export const ensureScars = (game) => {
  * hull is moved exactly as before, so a classic move stays
  * byte-identical.
  */
-export const applyHeading = (game, ship, x, y) => {
+export const applyHeading = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
   const moved = { ...ship, x, y };
   if (!hasArcs(game, ship) || (ship.x === x && ship.y === y)) return moved;
-  return { ...moved, facing: turnToward(ship.facing, bearingDeg(ship, moved), MANEUVER.turnRate) };
+  return { ...moved, facing: turnToward(ship.facing, bearingDeg(ship, moved), maxTurn) };
 };
 
 /**
@@ -1554,9 +1554,36 @@ export const applyHeading = (game, ship, x, y) => {
  * zero-displacement turn keeps the last heading. Slice 3: the turn is rate
  * limited like every other facing change.
  */
-export const facePoint = (game, ship, x, y) => {
+export const facePoint = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
   if (!hasArcs(game, ship) || (ship.x === x && ship.y === y)) return ship;
-  return { ...ship, facing: turnToward(ship.facing, bearingDeg(ship, { x, y }), MANEUVER.turnRate) };
+  return { ...ship, facing: turnToward(ship.facing, bearingDeg(ship, { x, y }), maxTurn) };
+};
+
+/**
+ * Signed shortest angular difference from `from` to `to` in (-180, 180].
+ * Positive turns clockwise (increasing degrees); negative turns counter-clockwise.
+ */
+export const shortestAngleDelta = (from, to) => {
+  let delta = normalizeDegrees(to - from);
+  if (delta > 180) delta -= 360;
+  return delta;
+};
+
+/**
+ * Remaining helm turn allowance (in degrees) for `ship` in the current stardate.
+ * Reimagined hulls of the line turn at most `MANEUVER.turnRate` (120°) per
+ * stardate across both helm orders and maneuvers. Returns null outside Reimagined
+ * or for drones (which carry no facing); classic ships never gain any turn-budget
+ * state.
+ */
+export const turnBudgetRemaining = (game, ship) => {
+  if (!hasArcs(game, ship)) return null;
+  const entry = game?.turnBudget?.[ship.id];
+  if (!entry) return MANEUVER.turnRate;
+  const budget = Number.isFinite(entry.budget) ? Math.max(0, Math.min(MANEUVER.turnRate, entry.budget)) : MANEUVER.turnRate;
+  const origin = Number.isFinite(entry.origin) ? normalizeDegrees(entry.origin) : facingOf(game, ship);
+  const used = Math.abs(shortestAngleDelta(origin, facingOf(game, ship)));
+  return Math.max(0, Math.round(budget - used));
 };
 
 /**
@@ -1566,9 +1593,9 @@ export const facePoint = (game, ship, x, y) => {
  * flanks, and disengages positional again. Pure integer degrees, no RNG.
  */
 export const turnToward = (facing, bearing, degrees) => {
-  let delta = normalizeDegrees(bearing - facing);
-  if (delta > 180) delta -= 360;
-  return Math.round(normalizeDegrees(facing + Math.max(-degrees, Math.min(degrees, delta))));
+  const delta = shortestAngleDelta(facing, bearing);
+  const limit = Math.max(0, degrees);
+  return Math.round(normalizeDegrees(facing + Math.max(-limit, Math.min(limit, delta))));
 };
 
 /**
@@ -1579,7 +1606,7 @@ export const turnToward = (facing, bearing, degrees) => {
  * destination, which is the pop the round-31 play-test caught. Drones have no
  * facing; a zero-displacement plot keeps the last heading.
  */
-export const plotCourse = (game, ship, x, y) => ({ ...facePoint(game, ship, x, y), dest: { x, y } });
+export const plotCourse = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => ({ ...facePoint(game, ship, x, y, maxTurn), dest: { x, y } });
 
 /**
  * The friendly starbase this hull is docked at, if any — close enough, and healthy

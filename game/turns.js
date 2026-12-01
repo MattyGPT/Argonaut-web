@@ -607,8 +607,13 @@ const resolvePendingVolleys = (startGame) => {
     log.push(...result.messages);
     events.push(...(result.events ?? []));
   }
+  let cleared = game;
+  if (game.turnBudget) {
+    const { turnBudget: _clearedTurnBudget, ...rest } = game;
+    cleared = rest;
+  }
   game = {
-    ...game,
+    ...cleared,
     pendingVolleys: {},
     playerActed: { move: false, volley: false },
     ships: game.ships.map((ship) => (ship.maneuvered ? { ...ship, maneuvered: false } : ship)),

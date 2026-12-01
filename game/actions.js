@@ -14,6 +14,7 @@ import {
   HYPERSPACE_BURN_CHANCE,
   HYPERSPACE_MIN_SHIELD_LOSS,
   HYPERSPACE_SHIELD_LOSS,
+  MANEUVER,
   ORDER_TYPES,
   OVERKILL_DESTROY_MARGIN,
   POWER_SINKS,
@@ -61,6 +62,7 @@ import {
   getLivingShips,
   getShip,
   grownArcs,
+  hasArcs,
   hasLaunchedDrones,
   inRadioContact,
   insideFeature,
@@ -83,12 +85,14 @@ import {
   segmentCrossesFeature,
   sensorRange,
   shieldCapacity,
+  shortestAngleDelta,
   spawnDrone,
   stanceOf,
   struckArc,
   strongestFederation,
   systemUnits,
   templateSystems,
+  turnBudgetRemaining,
   vendettaGrudge,
   volleyMissChance,
 } from './state.js';
@@ -1237,6 +1241,27 @@ export const resolveAsteroidStrike = (game, ship) => {
   };
 };
 
+/**
+ * Locks a Reimagined hull's remaining helm turn budget after a committed maneuver
+ * (move, tow-move, disengage, or real-time course plot). Ensures the combined
+ * rotation of pre-maneuver helm orders, the maneuver itself, and any post-maneuver
+ * helm order never exceeds `MANEUVER.turnRate` (120°) in one stardate. Inert for
+ * classic hulls and drones.
+ */
+const lockTurnBudget = (game, before, after, available) => {
+  if (!hasArcs(game, before)) return game;
+  const turned = Math.round(Math.abs(shortestAngleDelta(facingOf(game, before), facingOf(game, after))));
+  if (!game.turnBudget?.[before.id] && turned === 0) return game;
+  const remaining = Math.max(0, Math.min(MANEUVER.turnRate, Math.round(available - turned)));
+  return {
+    ...game,
+    turnBudget: {
+      ...(game.turnBudget ?? {}),
+      [before.id]: { origin: Math.round(facingOf(game, after)), budget: remaining },
+    },
+  };
+};
+
 const moveAction = (game, action, actor) => {
   const dx = Number(action.dx);
   const dy = Number(action.dy);
@@ -1246,13 +1271,15 @@ const moveAction = (game, action, actor) => {
   const y = actor.y + dy;
   const towPlan = maintainedTowMove(game, dx, dy, { course: game.realtime });
   if (towPlan?.error) return invalid(game, towPlan.error);
+  const availableTurn = turnBudgetRemaining(game, actor) ?? MANEUVER.turnRate;
   // Round 31: a real-time burn plots a destination — the integrator flies it,
   // early arrivals hold, and the boundary resolves what the arrival meets. No
   // capacity gate: speed limits the motion, not the order.
   if (game.realtime) {
     if (x < 0 || x > grid || y < 0 || y > grid) return invalid(game, 'Movement would leave the tactical map.');
-    const plotted = plotCourse(game, actor, x, y);
-    return result(emitBattleRecord(completeTurn(replaceShip(game, plotted)), {
+    const plotted = plotCourse(game, actor, x, y, availableTurn);
+    const turned = lockTurnBudget(replaceShip(game, plotted), actor, plotted, availableTurn);
+    return result(emitBattleRecord(completeTurn(turned), {
       kind: 'course-plotted', actor, target: actor,
       payload: { destination: { x, y }, consequences: shipConsequences(actor, plotted) },
     }), [`${actor.name} sets course for ${Math.round(x)},${Math.round(y)}.`]);
@@ -1262,9 +1289,9 @@ const moveAction = (game, action, actor) => {
   if (displacement > capacity) return invalid(game, `Movement exceeds engine capacity of ${capacity}.`);
   if (x < 0 || x > grid || y < 0 || y > grid) return invalid(game, 'Movement would leave the tactical map.');
   if (towPlan) {
-    const movedTug = applyHeading(game, actor, x, y);
+    const movedTug = { ...applyHeading(game, actor, x, y, availableTurn), ...(game.reimagined ? { maneuvered: true } : {}) };
     const movedTarget = applyHeading(game, towPlan.target, towPlan.targetEnd.x, towPlan.targetEnd.y);
-    let next = replaceShip(replaceShip(game, movedTug), movedTarget);
+    let next = lockTurnBudget(replaceShip(replaceShip(game, movedTug), movedTarget), actor, movedTug, availableTurn);
     next = emitBattleRecord(next, { kind: 'maintained-tow-move', actor, target: towPlan.target,
       payload: { destination: towPlan.targetEnd, consequences: shipConsequences(towPlan.target, movedTarget) } });
     const events = [], messages = [`${actor.name} moves to ${x}, ${y}, towing ${towPlan.target.name} to ${towPlan.targetEnd.x}, ${towPlan.targetEnd.y}.`];
@@ -1282,8 +1309,9 @@ const moveAction = (game, action, actor) => {
   // Round 23: the move implies the heading — a Reimagined hull ends the burn
   // facing the direction it traveled (inert elsewhere, so parity holds).
   // Slice 3: the maneuver prices a volley fired after it (composite miss).
-  const movedActor = { ...applyHeading(game, actor, x, y), ...(game.reimagined ? { maneuvered: true } : {}) };
-  const moved = emitBattleRecord(replaceShip(game, movedActor), {
+  const movedActor = { ...applyHeading(game, actor, x, y, availableTurn), ...(game.reimagined ? { maneuvered: true } : {}) };
+  const withMove = lockTurnBudget(replaceShip(game, movedActor), actor, movedActor, availableTurn);
+  const moved = emitBattleRecord(withMove, {
     kind: 'movement', actor, target: actor, payload: { cause: 'move', consequences: shipConsequences(actor, movedActor) },
   });
   const collision = resolveCollision(moved, movedActor);
@@ -1833,12 +1861,15 @@ const setStance = (game, action, actor) => {
 };
 
 /**
- * Turns a hull to a new heading (round 23). Like stance and power it costs no
- * turn — a helm order, not a maneuver — and persists until the next move or turn.
- * Reimagined only, and only Federation hulls take your helm orders (the AI
- * captains face their threats by doctrine). Movement implies a heading anyway;
- * this is how a hull holding a gun line presents its strong fore arc without
- * burning the stardate.
+ * Turns a hull to a new heading (round 23, rate-limited per `MANEUVER.turnRate`).
+ * Like stance and power it costs no turn — a helm order, not a maneuver — and
+ * persists until the next move or turn. Reimagined only, and only Federation hulls
+ * take your helm orders (the AI captains face their threats by doctrine).
+ *
+ * Enforces the 120°/stardate helm rate across explicit helm orders and maneuvers
+ * via `game.turnBudget` (never attached to classic hulls). Requests beyond the
+ * remaining budget clamp to the limit with an explicit notice, and further turns
+ * once exhausted are refused until the next stardate.
  */
 const setFacing = (game, action, actor) => {
   if (!game.reimagined) return invalid(game, 'Directional shields are only available in a Reimagined war.');
@@ -1846,19 +1877,56 @@ const setFacing = (game, action, actor) => {
   if (!ship || !isActive(ship)) return invalid(game, 'No such hull to turn.');
   if (ship.faction !== actor.faction) return invalid(game, 'Only Federation hulls take your helm orders.');
   if (isDrone(ship)) return invalid(game, `${ship.name} has no heading to set.`);
+  const currentFacing = Math.round(facingOf(game, ship));
+  const entry = game.turnBudget?.[ship.id];
+  const origin = entry && Number.isFinite(entry.origin) ? Math.round(normalizeDegrees(entry.origin)) : currentFacing;
+  const budget = entry && Number.isFinite(entry.budget)
+    ? Math.max(0, Math.min(MANEUVER.turnRate, Math.round(entry.budget)))
+    : MANEUVER.turnRate;
   // An absolute heading, or a relative turn (the console/menu helm buttons nudge
-  // by ±45°): both normalize into [0, 360) whole degrees.
-  let facing = null;
-  if (action.degrees !== undefined && Number.isFinite(Number(action.degrees))) {
-    facing = Math.round(normalizeDegrees(Number(action.degrees)));
-  } else if (action.deltaDegrees !== undefined && Number.isFinite(Number(action.deltaDegrees))) {
-    facing = Math.round(normalizeDegrees(facingOf(game, ship) + Number(action.deltaDegrees)));
+  // by ±45°): both normalize into [0, 360) whole degrees and obey the stardate rate.
+  const isAbsolute = action.degrees !== undefined && Number.isFinite(Number(action.degrees));
+  const isDelta = !isAbsolute && action.deltaDegrees !== undefined && Number.isFinite(Number(action.deltaDegrees));
+  if (!isAbsolute && !isDelta) return invalid(game, 'Turning requires a heading in degrees.');
+
+  let requested;
+  let clampedOffset;
+  let clamped = false;
+  if (isAbsolute) {
+    requested = Math.round(normalizeDegrees(Number(action.degrees)));
+    const deltaFromOrigin = shortestAngleDelta(origin, requested);
+    if (Math.abs(deltaFromOrigin) > budget) {
+      clamped = true;
+      clampedOffset = Math.sign(deltaFromOrigin) * budget;
+    } else {
+      clampedOffset = deltaFromOrigin;
+    }
+  } else {
+    const delta = Math.round(Number(action.deltaDegrees));
+    requested = Math.round(normalizeDegrees(currentFacing + delta));
+    const currentOffset = shortestAngleDelta(origin, currentFacing);
+    const desiredOffset = currentOffset + delta;
+    if (Math.abs(desiredOffset) > budget) {
+      clamped = true;
+      clampedOffset = Math.sign(desiredOffset) * budget;
+    } else {
+      clampedOffset = desiredOffset;
+    }
   }
-  if (facing === null) return invalid(game, 'Turning requires a heading in degrees.');
-  return result(
-    replaceShip(game, { ...ship, facing }),
-    `${ship.name} comes about, facing ${facing} degrees.`,
-  );
+
+  const facing = Math.round(normalizeDegrees(origin + clampedOffset));
+  const applied = Math.round(Math.abs(shortestAngleDelta(currentFacing, facing)));
+  if (clamped && applied === 0) {
+    return invalid(game, `${ship.name} has reached its ${MANEUVER.turnRate}°/stardate helm turn limit — wait for the next stardate to turn further.`);
+  }
+  const nextTurnBudget = entry
+    ? game.turnBudget
+    : (applied > 0 ? { ...(game.turnBudget ?? {}), [ship.id]: { origin, budget } } : game.turnBudget);
+  const turned = replaceShip(nextTurnBudget ? { ...game, turnBudget: nextTurnBudget } : game, { ...ship, facing });
+  const message = clamped
+    ? `${ship.name} turns ${applied}° toward ${requested}°, facing ${facing} degrees (${MANEUVER.turnRate}°/stardate helm limit reached).`
+    : `${ship.name} comes about, facing ${facing} degrees.`;
+  return result(turned, message);
 };
 
 /**
@@ -1908,19 +1976,24 @@ const disengageAction = (game, actor) => {
   const span = distance(actor, threat) || 1;
   const x = Math.max(0, Math.min(grid, Math.round(actor.x + ((actor.x - threat.x) / span) * capacity)));
   const y = Math.max(0, Math.min(grid, Math.round(actor.y + ((actor.y - threat.y) / span) * capacity)));
+  const availableTurn = turnBudgetRemaining(game, actor) ?? MANEUVER.turnRate;
   // Round 23: the escape burn sets the heading — the runner presents its weak aft
   // arc to whatever is chasing (Reimagined only; inert elsewhere).
   if (game.realtime) {
     // Round 31: the escape run plots a destination; the integrator flies it and
     // the boundary resolves what the runner arrives into.
-    const plotted = plotCourse(game, actor, x, y);
-    return result(emitBattleRecord(completeTurn(replaceShip(game, plotted)), {
+    const plotted = plotCourse(game, actor, x, y, availableTurn);
+    const turned = lockTurnBudget(replaceShip(game, plotted), actor, plotted, availableTurn);
+    return result(emitBattleRecord(completeTurn(turned), {
       kind: 'course-plotted', actor, target: actor,
       payload: { cause: 'disengage', threatId: threat.id, destination: { x, y }, consequences: shipConsequences(actor, plotted) },
     }), [`${actor.name} disengages from ${threat.name}, running to ${Math.round(x)},${Math.round(y)}.`]);
   }
-  const movedActor = applyHeading(game, actor, x, y);
-  const moved = emitBattleRecord(replaceShip(game, movedActor), {
+  // Stamp `maneuvered` so a post-disengage volley in the composite window pays
+  // composite aim pricing just like any other maneuver.
+  const movedActor = { ...applyHeading(game, actor, x, y, availableTurn), ...(game.reimagined ? { maneuvered: true } : {}) };
+  const withMove = lockTurnBudget(replaceShip(game, movedActor), actor, movedActor, availableTurn);
+  const moved = emitBattleRecord(withMove, {
     kind: 'movement', actor, target: actor,
     payload: { cause: 'disengage', threatId: threat.id, consequences: shipConsequences(actor, movedActor) },
   });
@@ -2124,10 +2197,16 @@ const COMPOSITE_VOLLEY = new Set(['phasers', 'photons', 'spread', 'ion']);
 const volleyInRange = (game) => {
   const actor = getShip(game, game.playerShipId);
   if (!actor || !isActive(actor)) return false;
+  if (ionStormZone(game, actor) === 'core') return false;
   const reach = Math.max(0, ...[['phasers', RANGES.phasers], ['photons', RANGES.photons], ['spread', RANGES.spread], ['ion', RANGES.ion]]
     .filter(([system]) => systemUnits(actor, system) > 0)
     .map(([, range]) => range));
-  return reach > 0 && game.ships.some((ship) => isActive(ship) && !isNeutral(ship) && ship.faction !== actor.faction && distance(actor, ship) <= reach);
+  return reach > 0 && game.ships.some((ship) => isActive(ship)
+    && !isNeutral(ship)
+    && ship.faction !== actor.faction
+    && distance(actor, ship) <= reach
+    && !nebulaHides(game, actor, ship)
+    && (!isOperation(game) || operationVisible(game, actor, ship)));
 };
 const compositeSlot = (game, prepared, action) => {
   if (!prepared.reimagined || prepared.realtime || game.phase !== 'computer') return game;

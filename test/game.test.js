@@ -4787,8 +4787,12 @@ test('setFacing is free, persistent, Federation-only, Reimagined-only, and valid
   assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 370 }).game, 'fed-flagship').facing, 10);
   assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: -90 }).game, 'fed-flagship').facing, 270);
   assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 44.6 }).game, 'fed-flagship').facing, 45);
-  // Any Federation hull takes the helm order by id; enemies do not; garbage is refused.
-  assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 15, shipId: 'fed-cruiser-1' }).game, 'fed-cruiser-1').facing, 15);
+  // Any Federation hull takes the helm order by id (within the 120°/stardate rate,
+  // clamping beyond it); enemies do not; garbage is refused.
+  assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 45, shipId: 'fed-cruiser-1' }).game, 'fed-cruiser-1').facing, 45);
+  const clampedWing = applyPlayerAction(game, { type: 'facing', degrees: 15, shipId: 'fed-cruiser-1' });
+  assert.equal(getShip(clampedWing.game, 'fed-cruiser-1').facing, 16, 'a 121° request from 136° clamps at the 120°/stardate helm limit');
+  assert.match(clampedWing.messages.join(' '), /120°\/stardate helm limit reached/);
   assert.match(applyPlayerAction(game, { type: 'facing', degrees: 15, shipId: 'axis-flagship' }).messages.join(' '), /Only Federation hulls/);
   assert.match(applyPlayerAction(game, { type: 'facing', degrees: 'north' }).messages.join(' '), /heading in degrees/);
   // A drone has no heading to set.
