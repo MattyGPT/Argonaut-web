@@ -27,6 +27,7 @@ import {
   REFITS,
   REFIT_OVER_TEMPLATE,
   REIMAGINED_WEAPON_DAMAGE_SCALE,
+  SCENARIOS,
   SHIELD_PER_ENGINE,
   SHRAPNEL_DAMAGE,
   SHRAPNEL_EXTRA_RANGE,
@@ -42,6 +43,7 @@ import {
 import { createRng } from './rng.js';
 import { noteFieldCollision, withFieldAction } from './field-diagnostics.js';
 import { simTimeOf } from './realtime.js';
+import { computePrizeScores, flightRecorderReady } from './scenarios.js';
 import { activeTowCause, battleActionOf, creditTowCollision, emitBattleRecord, recordAceCrossing, shipConsequences, snapshotShip, withBattleAction, withBattleCause } from './battle-records.js';
 import {
   alertLevel,
@@ -269,16 +271,26 @@ export const commandRequest = (action) => {
   if (action.allocation && typeof action.allocation === 'object') request.allocation = Object.fromEntries(
     POWER_SINKS.filter((sink) => Number.isFinite(action.allocation[sink])).map((sink) => [sink, action.allocation[sink]]),
   );
+  if (action.queued && typeof action.queued === 'object' && typeof action.queued.type === 'string') {
+    const inner = { type: action.queued.type };
+    for (const key of ['targetId', 'shipId', 'dx', 'dy', 'x', 'y', 'towardId', 'towardX', 'towardY', 'power', 'focus', 'amount', 'kind', 'sink', 'delta', 'stance', 'degrees', 'deltaDegrees', 'arc', 'signal', 'mode', 'relayId']) {
+      const val = action.queued[key];
+      if (typeof val === 'string' || (typeof val === 'number' && Number.isFinite(val))) inner[key] = val;
+    }
+    request.queued = inner;
+  }
   return request;
 };
 
 const targetFor = (game, action, actor) => {
   if (!action.targetId) return { reasonCode: 'target-required', error: 'A target is required.', requiresTarget: true };
   const target = getShip(game, action.targetId);
-  if (!target || target.status === 'destroyed') return { reasonCode: 'target-unavailable', error: 'That target is no longer available.' };
+  const recorderWreck = Boolean(target && action.type === 'scan' && target.status === 'destroyed'
+    && target.id === game.objectiveShipId && flightRecorderReady(game));
+  if (!target || (target.status === 'destroyed' && !recorderWreck)) return { reasonCode: 'target-unavailable', error: 'That target is no longer available.' };
   if (target.id === actor.id) return { reasonCode: 'self-target', error: 'A ship cannot target itself.' };
   if (isOperation(game) && target.faction !== actor.faction && !operationVisible(game, actor, target)) return { reasonCode: 'target-hidden', error: 'That contact is outside local sensor visibility.' };
-  return { target };
+  return { target, recorderWreck };
 };
 
 const hostileTarget = (game, action, actor) => {
@@ -393,7 +405,9 @@ const targetEligibility = (game, action, actor) => {
     if (!isActive(target)) return unavailable('wrong-status', 'That target is not an active enemy ship.');
   }
   const effectiveRange = type === 'scan'
-    ? effectiveDetectionRange(game, actor, 'scanner', target)
+    ? (found.recorderWreck
+      ? Math.min(effectiveDetectionRange(game, actor, 'scanner', target), SCENARIOS['hunt-the-vendetta'].recorderRange ?? 15)
+      : effectiveDetectionRange(game, actor, 'scanner', target))
     : actionRange(game, actor, type);
   if (distance(actor, target) > effectiveRange) {
     const message = {
@@ -418,9 +432,9 @@ const targetEligibility = (game, action, actor) => {
 
 const commandEligibility = (game, action) => {
   // The real-time cycle precedes other checks in the existing command path.
-  if (game?.realtime && REALTIME_COOLDOWN.has(action.type)) {
-    const ready = game.readyAt?.[game.playerShipId] ?? 0;
-    if (ready > simTimeOf(game)) return unavailable('cooldown', `${getShip(game, game.playerShipId)?.name ?? 'Your ship'} is still cycling — ready again at stardate ${Math.floor(ready) + 1}.`);
+  const cd = realtimeCooldownFor(game, action.type);
+  if (cd.cycles && cd.readyAt > simTimeOf(game)) {
+    return unavailable('cooldown', `${getShip(game, game.playerShipId)?.name ?? 'Your ship'} is still cycling — ready again at stardate ${Math.floor(cd.readyAt) + 1}.`);
   }
   if (!game || !action.type) return unavailable('command-required', 'Choose a command.');
   if (isOperation(game) && action.type === 'resign') return unavailable('operation-withdrawal', 'Use End operation to withdraw and account for ships left behind.');
@@ -443,14 +457,24 @@ export const actionAvailability = (game, action = {}, { targetKnown = true } = {
   const actor = game ? getShip(game, game.playerShipId) : null;
   const target = game && targetKnown && action.targetId ? getShip(game, action.targetId) : null;
   const now = game ? simTimeOf(game) : 0;
-  const cycles = Boolean(game?.realtime && REALTIME_COOLDOWN.has(action.type));
-  const readyAt = cycles ? game.readyAt?.[game.playerShipId] ?? 0 : now;
+  const cd = realtimeCooldownFor(game, action.type);
+  const readyAt = cd.cycles ? cd.readyAt : now;
   const facts = {
     range: actor && TARGET_ACTIONS.has(action.type) ? actionRange(game, actor, action.type) : null,
     distance: actor && target && target.status !== 'destroyed' ? distance(actor, target) : null,
     readiness: { ready: readyAt <= now, readyAt, simTime: now, remaining: Math.max(0, readyAt - now) },
   };
   let check = commandEligibility(game, action);
+  if (!check.error && (action.type === 'queue-action' || action.type === 'clear-queue')) {
+    if (!game?.realtime) check = unavailable('mode-unavailable', 'Follow-up order queueing is only available in a real-time war.');
+    else if (action.type === 'queue-action') {
+      const qCheck = validateQueuedAction(game, action.queued, actor);
+      if (qCheck.error) check = qCheck;
+    } else if (!game.queuedAction) {
+      check = unavailable('no-queue', 'No follow-up action is currently queued.');
+    }
+    return { available: !check.error, reasonCode: check.reasonCode ?? 'available', reason: check.error ?? '', requiresTarget: Boolean(check.requiresTarget), facts };
+  }
   // Slice 3: the maneuver and volley slots gate availability too, so the
   // console, the operations sim, and the execution refusal share one truth.
   if (!check.error && game?.reimagined && !game.realtime && game.phase === 'player') {
@@ -486,7 +510,12 @@ export const actionAvailability = (game, action = {}, { targetKnown = true } = {
 export const sensorSweep = (game, targetId) => {
   if (!game || !targetId || game.scanned?.[targetId]) return game;
   if (!actionAvailability(game, { type: 'scan', targetId }).available) return game;
-  return { ...game, scanned: { ...(game.scanned ?? {}), [targetId]: true } };
+  const recovered = targetId === game.objectiveShipId && flightRecorderReady(game);
+  return {
+    ...game,
+    scanned: { ...(game.scanned ?? {}), [targetId]: true },
+    ...(recovered ? { flightRecorderRecovered: true } : {}),
+  };
 };
 
 /**
@@ -1131,9 +1160,11 @@ export const spreadSplashAt = (game, actor, target, impact, full, rng, creditSho
  * The shot is COUNTED here (shotsFired); the rolls wait for the impact, in the
  * continuum. The id rides a counter, never the RNG stream.
  */
-export const launchWarhead = (game, actor, target, kind, actionContext = null) => {
-  const dx = target.x - actor.x;
-  const dy = target.y - actor.y;
+export const launchWarhead = (game, actor, target, kind, actionContext = null, aimPoint = null) => {
+  const destX = Number.isFinite(aimPoint?.x) ? aimPoint.x : target.x;
+  const destY = Number.isFinite(aimPoint?.y) ? aimPoint.y : target.y;
+  const dx = destX - actor.x;
+  const dy = destY - actor.y;
   const span = Math.hypot(dx, dy) || 1;
   const context = actionContext ?? battleActionOf(game);
   const causal = context ? { ...context, ordnanceId: `${context.actionId}:ordnance` } : null;
@@ -1159,7 +1190,7 @@ export const launchWarhead = (game, actor, target, kind, actionContext = null) =
   return emitBattleRecord(launched, {
     kind: 'ordnance-launch', actor: causal?.actor ?? actor, target,
     actionId: causal?.actionId, ordnanceId: causal?.ordnanceId,
-    payload: { weapon: kind, result: 'pending', ordnanceId: warhead.id, destination: { x: target.x, y: target.y } },
+    payload: { weapon: kind, result: 'pending', ordnanceId: warhead.id, destination: { x: destX, y: destY } },
   });
 };
 
@@ -1563,6 +1594,9 @@ export const captureHull = (game, boarder, target, party) => {
       return ship;
     }),
   };
+  if (next.scenario === 'prize-war') {
+    next = { ...next, prizeScores: computePrizeScores(next) };
+  }
   next = emitBattleRecord(next, {
     kind: flip ? 'capture' : 'crew-transfer', actor: boarder, target,
     payload: {
@@ -2329,9 +2363,16 @@ const applyCommand = (game, action = {}) => {
     case 'scan': {
       const found = targetEligibility(game, action, actor);
       if (found.error) return invalid(game, found.error, found.requiresTarget);
+      const recovered = Boolean(found.recorderWreck);
       return result(
-        { ...game, scanned: { ...(game.scanned ?? {}), [found.target.id]: true } },
-        `Scan of ${found.target.name} complete.`,
+        {
+          ...game,
+          scanned: { ...(game.scanned ?? {}), [found.target.id]: true },
+          ...(recovered ? { flightRecorderRecovered: true } : {}),
+        },
+        recovered
+          ? `Flight recorder recovered from the wreck of ${found.target.name} — Captain ${found.target.captain} confirmed.`
+          : `Scan of ${found.target.name} complete.`,
         { report: scanReport(game, found.target) },
       );
     }
@@ -2382,19 +2423,93 @@ const applyCommand = (game, action = {}) => {
 };
 
 /**
- * Round 31: commands that spend a stardate in a turn-based war cycle on a
- * sim-time cooldown in a real-time one — `REALTIME.volleyInterval` stardates
- * between them, which preserves today's damage-per-stardate exactly. Movement
- * is not here: re-destination is free, because the drive, not the order book,
- * limits how fast a hull can go.
+ * Round 31 + Stream 5: real-time command cycles split cleanly into two
+ * uncoupled lanes — full combat/weapon actions (`REALTIME_COOLDOWN`, 1.0
+ * stardate via `readyAt`) and bridge utility actions (`REALTIME_UTILITY_COOLDOWN`,
+ * 0.5 stardates via `utilityReadyAt`). Firing phasers no longer locks out
+ * shield flushes, boarding transports, towing, or drone launches (and vice
+ * versa). Movement remains free: drive speed limits travel, not the order book.
  */
-const REALTIME_COOLDOWN = new Set(['shields', 'phasers', 'photons', 'spread', 'ion', 'tractor', 'hyperspace', 'transport', 'launch', 'self-destruct', 'tow-start', 'tow-release']);
-export { REALTIME_COOLDOWN };
+const REALTIME_COOLDOWN = new Set(['phasers', 'photons', 'spread', 'ion', 'tractor', 'hyperspace', 'self-destruct']);
+const REALTIME_UTILITY_COOLDOWN = new Set(['shields', 'transport', 'tow-start', 'tow-release', 'launch']);
+export { REALTIME_COOLDOWN, REALTIME_UTILITY_COOLDOWN };
+
+export const realtimeCooldownFor = (game, actionType, shipId = game?.playerShipId) => {
+  const now = game ? simTimeOf(game) : 0;
+  if (!game?.realtime) return { cycles: false, kind: null, interval: 0, readyAt: now };
+  if (REALTIME_COOLDOWN.has(actionType)) {
+    return { cycles: true, kind: 'weapon', interval: REALTIME.volleyInterval, readyAt: game.readyAt?.[shipId] ?? 0 };
+  }
+  if (REALTIME_UTILITY_COOLDOWN.has(actionType)) {
+    return { cycles: true, kind: 'utility', interval: REALTIME.utilityInterval ?? 0.5, readyAt: game.utilityReadyAt?.[shipId] ?? 0 };
+  }
+  return { cycles: false, kind: null, interval: 0, readyAt: now };
+};
+
+const QUEUEABLE_ACTIONS = new Set([
+  'move', 'disengage', 'phasers', 'photons', 'spread', 'ion', 'tractor',
+  'transport', 'shields', 'launch', 'tow-start', 'tow-release', 'hyperspace',
+  'self-destruct', 'pass',
+]);
+
+const sanitizeQueuedAction = (queued, actorId) => {
+  const clean = { type: queued.type, ...commandRequest(queued), actorId };
+  if (queued.transferCommand === true) clean.transferCommand = true;
+  if (queued.slingshot === true) clean.slingshot = true;
+  return clean;
+};
+
+const validateQueuedAction = (game, queued, actor) => {
+  if (!queued || typeof queued !== 'object' || typeof queued.type !== 'string' || !QUEUEABLE_ACTIONS.has(queued.type)) {
+    return unavailable('invalid-queue', 'Choose a valid follow-up action to queue.');
+  }
+  if (TARGET_ACTIONS.has(queued.type) && !(queued.type === 'tractor' && !queued.targetId)) {
+    if (!queued.targetId) return unavailable('target-required', 'A target is required for that queued action.', { requiresTarget: true });
+    const target = getShip(game, queued.targetId);
+    if (!target || target.status === 'destroyed') return unavailable('target-unavailable', 'That target is no longer available.');
+    if (target.id === actor.id) return unavailable('self-target', 'A ship cannot target itself.');
+    if (['phasers', 'photons', 'spread', 'ion'].includes(queued.type)) {
+      if (target.faction === actor.faction) return unavailable('wrong-allegiance', 'Weapons cannot fire on a friendly target.');
+      if (!isActive(target)) return unavailable('wrong-status', 'That target is not an active enemy ship.');
+    }
+  }
+  if (queued.type === 'move') {
+    if (!Number.isFinite(Number(queued.dx)) || !Number.isFinite(Number(queued.dy))) {
+      return unavailable('invalid-move', 'Queued movement requires numeric displacement coordinates.');
+    }
+  }
+  return {};
+};
+
+const queueFollowUpAction = (game, action) => {
+  const usable = commandEligibility(game, { type: 'pass' });
+  if (usable.error) return invalid(game, usable.error);
+  if (!game.realtime) return invalid(game, 'Follow-up order queueing is only available in a real-time war.');
+  const actor = usable.actor;
+  if (action.type === 'clear-queue') {
+    if (!game.queuedAction) return invalid(game, 'No follow-up action is currently queued.');
+    const cleared = { ...game };
+    delete cleared.queuedAction;
+    return result(cleared, `${actor.name} clears its queued follow-up order.`);
+  }
+  const check = validateQueuedAction(game, action.queued, actor);
+  if (check.error) return invalid(game, check.error, check.requiresTarget);
+  const queued = sanitizeQueuedAction(action.queued, actor.id);
+  const target = queued.targetId ? getShip(game, queued.targetId) : null;
+  const detail = target ? `${queued.type} on ${target.name}` : queued.type;
+  return result(
+    { ...game, queuedAction: queued, ...(game.autoConn ? { autoConn: false } : {}) },
+    `${actor.name} queues follow-up order: ${detail}.`,
+  );
+};
 
 /** Manual burns and volleys take the conn back from a real-time autopilot. */
 const REALTIME_MANUAL_CONN = new Set(['move', 'disengage', 'phasers', 'photons', 'spread', 'ion', 'tractor', 'hyperspace']);
 
 const applyManualCommand = (game, action = {}) => {
+  if (action.type === 'queue-action' || action.type === 'clear-queue') {
+    return queueFollowUpAction(game, action);
+  }
   // Slice 3: one maneuver slot and one volley slot per stardate in a
   // turn-based Reimagined war, maneuver first — a spent slot is refused, not
   // queued, and a volley always spends what is left of the stardate.
@@ -2410,8 +2525,15 @@ const applyManualCommand = (game, action = {}) => {
   let next = outcome.game;
   if (REALTIME_COOLDOWN.has(action.type)) {
     next = { ...next, readyAt: { ...(next.readyAt ?? {}), [game.playerShipId]: simTimeOf(game) + REALTIME.volleyInterval } };
+  } else if (REALTIME_UTILITY_COOLDOWN.has(action.type)) {
+    next = { ...next, utilityReadyAt: { ...(next.utilityReadyAt ?? {}), [game.playerShipId]: simTimeOf(game) + (REALTIME.utilityInterval ?? 0.5) } };
   }
   if (next.autoConn && REALTIME_MANUAL_CONN.has(action.type)) next = { ...next, autoConn: false };
+  if (next.queuedAction && (action.type === 'pass' || action.type === 'resign' || next.autoConn)) {
+    const cleared = { ...next };
+    delete cleared.queuedAction;
+    next = cleared;
+  }
   return next === outcome.game ? outcome : { ...outcome, game: next };
 };
 

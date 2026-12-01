@@ -1761,14 +1761,24 @@ test('wiping out the enemy still wins outright under a scenario', () => {
   assert.equal(evaluateOutcome(wiped).kind, 'federation-win');
 });
 
-test('the hunt is lost if the hunter dies unidentified, won once you know them', () => {
+test('an unidentified destroyed hunter shifts the hunt to Recover Flight Recorder; identified ends it immediately', () => {
   const base = createGame({ seed: 'hunt', reimagined: true, loadout: defaultLoadout(), scenario: 'hunt-the-vendetta' });
   const hunterId = base.objectiveShipId;
   assert.equal(hunterId, base.vendettaShipId, 'the objective is the hull hunting Captain Jason');
 
-  const dead = withShips(base, (ship) => (ship.id === hunterId ? { ...ship, status: 'destroyed' } : ship));
-  assert.equal(evaluateOutcome(dead).kind, 'scenario-loss');
-  assert.match(evaluateOutcome(dead).message, /never learned who commanded it/);
+  // Place Federation hulls far from the wreck (> 15u) so approach hasn't triggered yet.
+  const dead = withShips(base, (ship) => {
+    if (ship.id === hunterId) return { ...ship, x: 20, y: 20, status: 'destroyed' };
+    if (ship.faction === 'Federation') return { ...ship, x: 200, y: 200 };
+    return ship;
+  });
+  assert.equal(evaluateOutcome(dead).kind, 'active', 'shifts to Recover Flight Recorder instead of unfair instant loss');
+  assert.match(scenarioProgress(dead).join(' '), /Recover Flight Recorder/);
+
+  // Approaching within 15u of the wreck recovers the flight recorder and wins.
+  const approached = withShips(dead, (ship) => (ship.id === 'fed-flagship' ? { ...ship, x: 30, y: 20 } : ship));
+  assert.equal(evaluateOutcome(approached).kind, 'scenario-win');
+  assert.match(evaluateOutcome(approached).message, /Flight recorder recovered/);
 
   const identified = { ...dead, scanned: { [hunterId]: true } };
   assert.equal(evaluateOutcome(identified).kind, 'scenario-win');
@@ -4645,7 +4655,7 @@ test('the computer phase resolves an AI spread salvo', () => {
     if (ship.id === 'fed-cruiser-1') return { ...ship, x: 116, y: 100 };
     return parked(ship);
   });
-  const game = { ...full, terrain: [], ships: full.ships.filter((ship) => ['axis-flagship', 'fed-flagship', 'fed-cruiser-1', 'xanadu'].includes(ship.id)) };
+  const game = { ...full, terrain: [], strategies: null, ships: full.ships.filter((ship) => ['axis-flagship', 'fed-flagship', 'fed-cruiser-1', 'xanadu'].includes(ship.id)) };
   const out = resolveComputerTurns({ ...game, phase: 'computer' });
   assert.ok(out.log.some((line) => /spread of torpedoes/.test(line)), 'the flagship looses the salvo');
 });

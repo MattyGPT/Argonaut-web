@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { REALTIME, REIMAGINED_GRID_SIZE } from '../game/constants.js';
 import { createGame, engineCapacity, powerEffect } from '../game/state.js';
-import { applyPlayerAction } from '../game/actions.js';
+import { actionAvailability, applyPlayerAction, REALTIME_COOLDOWN, REALTIME_UTILITY_COOLDOWN } from '../game/actions.js';
 import { resolveAutopilotTurn, resolveComputerTurns, stepContinuum } from '../game/turns.js';
-import { advanceSubtick, arrivalTick, integrateStardate, positionAt, positionsOf, simTimeOf } from '../game/realtime.js';
+import { advanceSubtick, arrivalTick, integrateStardate, leadTargetPoint, positionAt, positionsOf, simTimeOf } from '../game/realtime.js';
 
 const TICKS = REALTIME.ticksPerStardate;
 
@@ -412,4 +412,160 @@ test('a long real-time war replays identically — the whole continuum is determ
     return current;
   };
   assert.deepEqual(run(), run());
+});
+
+// --- Stream 5: ballistic torpedoes, lead prediction, dual-side avoidance,
+//     uncoupled utility cooldown, and 1-slot paused follow-up order queue ---
+
+test('torpedoes fly visibly at 56 u/stardate (7 u/sub-tick) across multiple sub-ticks', () => {
+  assert.equal(REALTIME.torpedoSpeed, 56);
+  let game = gunneryWar('rt-ballistic-flight');
+  // Put target 10u away (max photon reach): at 7 u/subtick, subtick 1 stops at 7u
+  // (3u short > impactRadius 2), so warhead remains visibly in flight after 1 subtick!
+  game = {
+    ...game,
+    ships: game.ships.map((ship) => (ship.id === 'axis-flagship' ? { ...ship, x: 60, y: 60 } : ship)),
+  };
+  const fired = applyPlayerAction(game, { type: 'photons', targetId: 'axis-flagship' });
+  assert.equal(fired.game.ordnance.length, 1);
+  const after1 = stepContinuum(fired.game).game;
+  assert.equal(after1.ordnance.length, 1, 'still visibly in flight after 1 sub-tick');
+  assert.ok(Math.abs(after1.ordnance[0].x - 57) < 1e-6);
+  const after2 = stepContinuum(after1).game;
+  assert.equal(after2.ordnance.length, 0, 'detonates on sub-tick 2');
+});
+
+test('leadTargetPoint solves exact intercepts for moving targets and stays deterministic', () => {
+  const base = gunneryWar('rt-lead');
+  const actor = base.ships.find((ship) => ship.id === 'fed-flagship');
+  // Stationary target returns current position verbatim.
+  const stationary = base.ships.find((ship) => ship.id === 'axis-flagship');
+  assert.deepEqual(leadTargetPoint(base, actor, stationary), { x: stationary.x, y: stationary.y });
+
+  // Target with a short burn that lands before torpedo arrives -> predicts landing point!
+  const shortBurn = { ...stationary, x: 58, y: 60, dest: { x: 58, y: 68 } };
+  const aimShort = leadTargetPoint(base, actor, shortBurn, REALTIME.torpedoSpeed, 20);
+  assert.deepEqual(aimShort, { x: 58, y: 68 });
+
+  // Slow target moving perpendicular (towed at 24 u/stardate < 56 u/stardate):
+  // exact intercept satisfies |aim - actor| / S === |aim - target| / V!
+  const towed = { ...stationary, x: 60, y: 60, dest: null, tow: { x: 60, y: 100, rate: 3, remaining: 40 } };
+  const aimExact = leadTargetPoint(base, actor, towed, REALTIME.torpedoSpeed, 30);
+  assert.ok(aimExact.y > 60, 'leads ahead along target velocity');
+  const tTorp = Math.hypot(aimExact.x - actor.x, aimExact.y - actor.y) / REALTIME.torpedoSpeed;
+  const tTarget = Math.hypot(aimExact.x - towed.x, aimExact.y - towed.y) / (3 * TICKS);
+  assert.ok(Math.abs(tTorp - tTarget) < 1e-4, `intercept times match: ${tTorp} vs ${tTarget}`);
+});
+
+test('escort body-blocking intercepts a ballistic photon salvo aimed at its flagship', () => {
+  let game = { ...gunneryWar('rt-bodyblock'), terrain: [] };
+  const escort = game.ships.find((ship) => ship.faction === 'Axis' && ship.id !== 'axis-flagship');
+  assert.ok(escort, 'Axis fields an escort alongside its flagship');
+  // Fed at (50,60) fires photons at Axis flagship at (60,60); Axis escort sits in between at (55,60)!
+  game = {
+    ...game,
+    ships: game.ships.map((ship) => {
+      if (ship.id === 'axis-flagship') return { ...ship, x: 60, y: 60 };
+      if (ship.id === escort.id) return { ...ship, x: 55, y: 60 };
+      return ship;
+    }),
+  };
+  const flagBefore = game.ships.find((ship) => ship.id === 'axis-flagship').shields;
+  const fired = applyPlayerAction(game, { type: 'photons', targetId: 'axis-flagship' });
+  assert.equal((fired.game.ordnance ?? []).length, 1);
+  const after = drive(fired.game, 2);
+  assert.equal(after.ordnance.length, 0);
+  assert.equal(after.ships.find((ship) => ship.id === 'axis-flagship').shields, flagBefore, 'flagship spared by body-block');
+  assert.match(after.log.join(' '), /intercepts.*photon salvo/i);
+});
+
+test('dual-side smooth avoidance deflects port around a starboard obstacle and starboard around a port obstacle', () => {
+  const makeFixture = (blockerY) => {
+    const base = createGame({ seed: 'rt-dual-side', realtime: true });
+    return {
+      ...base,
+      autoConn: true,
+      ships: base.ships.map((ship, index) => {
+        if (ship.id === 'fed-flagship') return { ...ship, x: 100, y: 100, dest: { x: 200, y: 100 } };
+        if (ship.id === 'axis-flagship') return { ...ship, x: 112, y: blockerY, dest: null };
+        return { ...ship, x: 10 + ((index * 23) % 280), y: 280, dest: null };
+      }),
+    };
+  };
+  // Heading East (+x): obstacle at y=101 (starboard/+y in y-down coords) -> deflect PORT (-y)!
+  const portDodge = advanceSubtick(makeFixture(101)).game.ships.find((ship) => ship.id === 'fed-flagship');
+  assert.ok(portDodge.y < 100, `expected port (-y) deflection around starboard obstacle, got y=${portDodge.y}`);
+  // Obstacle at y=99 (port/-y in y-down coords) -> deflect STARBOARD (+y)!
+  const stbdDodge = advanceSubtick(makeFixture(99)).game.ships.find((ship) => ship.id === 'fed-flagship');
+  assert.ok(stbdDodge.y > 100, `expected starboard (+y) deflection around port obstacle, got y=${stbdDodge.y}`);
+});
+
+test('uncoupled utility cooldown (0.5 stardates) runs independently of full weapon cooldown (1.0 stardate)', () => {
+  assert.equal(REALTIME.utilityInterval, 0.5);
+  assert.ok(REALTIME_UTILITY_COOLDOWN.has('shields'));
+  assert.ok(REALTIME_UTILITY_COOLDOWN.has('transport'));
+  assert.ok(REALTIME_UTILITY_COOLDOWN.has('tow-start'));
+  assert.ok(REALTIME_UTILITY_COOLDOWN.has('tow-release'));
+  assert.ok(REALTIME_UTILITY_COOLDOWN.has('launch'));
+  assert.ok(!REALTIME_COOLDOWN.has('shields'));
+
+  let game = gunneryWar('rt-uncoupled');
+  game = {
+    ...game,
+    ships: game.ships.map((ship) => (ship.id === 'fed-flagship' ? { ...ship, shields: 120 } : ship)),
+  };
+  // Fire phasers -> puts weapon lane on 1.0 stardate cooldown, leaving utility lane READY!
+  const fired = applyPlayerAction(game, { type: 'phasers', targetId: 'axis-flagship' });
+  assert.equal(actionAvailability(fired.game, { type: 'phasers', targetId: 'axis-flagship' }).reasonCode, 'cooldown');
+  assert.equal(actionAvailability(fired.game, { type: 'shields' }).available, true, 'utility lane stays open after weapon fire');
+
+  // Immediately flush shields -> succeeds and puts utility lane on 0.5 stardate cooldown!
+  const flushed = applyPlayerAction(fired.game, { type: 'shields' });
+  assert.notEqual(flushed.game, fired.game);
+  assert.equal(flushed.game.utilityReadyAt['fed-flagship'], simTimeOf(fired.game) + 0.5);
+  assert.equal(actionAvailability(flushed.game, { type: 'shields' }).reasonCode, 'cooldown');
+
+  // After 4 sub-ticks (0.5 stardates), utility is ready again while weapons are STILL cooling!
+  const halfStardate = drive(flushed.game, TICKS / 2);
+  assert.equal(actionAvailability(halfStardate, { type: 'shields' }).available, true, 'utility lane cycles in 0.5 stardates');
+  assert.equal(actionAvailability(halfStardate, { type: 'phasers', targetId: 'axis-flagship' }).reasonCode, 'cooldown', 'weapons still need full 1.0 stardate');
+});
+
+test('real-time 1-slot follow-up queue fires on destination arrival or cooldown expiry and cancels if target is lost', () => {
+  // 1) Fires on arrival: start 35u away (out of phaser range 30u), plot move to 15u away, queue phasers!
+  let game = gunneryWar('rt-queue-arrive');
+  game = {
+    ...game,
+    ships: game.ships.map((ship) => (ship.id === 'axis-flagship' ? { ...ship, x: 85, y: 60 } : ship)),
+  };
+  const plotted = applyPlayerAction(game, { type: 'move', dx: 20, dy: 0 });
+  const queued = applyPlayerAction(plotted.game, { type: 'queue-action', queued: { type: 'phasers', targetId: 'axis-flagship' } });
+  assert.equal(queued.game.queuedAction?.type, 'phasers');
+  const shotsBefore = queued.game.ships.find((ship) => ship.id === 'fed-flagship').shotsFired;
+  const arrived = drive(queued.game, 2);
+  assert.equal(arrived.queuedAction, undefined, 'queue cleared after firing on arrival');
+  assert.equal(arrived.ships.find((ship) => ship.id === 'fed-flagship').shotsFired, shotsBefore + 1, 'queued phasers fired automatically on arrival');
+
+  // 2) Fires on cooldown expiry: fire phasers, immediately queue another phaser volley!
+  const q2Base = applyPlayerAction(gunneryWar('rt-queue-cd'), { type: 'phasers', targetId: 'axis-flagship' }).game;
+  const q2 = applyPlayerAction(q2Base, { type: 'queue-action', queued: { type: 'phasers', targetId: 'axis-flagship' } }).game;
+  const mid = drive(q2, 4);
+  assert.ok(mid.queuedAction, 'still waiting while weapons cycle');
+  assert.equal(mid.ships.find((ship) => ship.id === 'fed-flagship').shotsFired, 1);
+  const ready = drive(mid, 4);
+  assert.equal(ready.queuedAction, undefined);
+  assert.equal(ready.ships.find((ship) => ship.id === 'fed-flagship').shotsFired, 2, 'queued volley fired when cooldown expired');
+
+  // 3) Clear-queue and lost-target cancellation:
+  const q3 = applyPlayerAction(q2Base, { type: 'queue-action', queued: { type: 'phasers', targetId: 'axis-flagship' } }).game;
+  const cleared = applyPlayerAction(q3, { type: 'clear-queue' });
+  assert.equal(cleared.game.queuedAction, undefined);
+
+  const lostTarget = {
+    ...q3,
+    ships: q3.ships.map((ship) => (ship.id === 'axis-flagship' ? { ...ship, status: 'destroyed' } : ship)),
+  };
+  const afterLost = stepContinuum(lostTarget).game;
+  assert.equal(afterLost.queuedAction, undefined, 'cancelled when target destroyed');
+  assert.match(afterLost.log.join(' '), /Queued phasers cancelled: target lost/);
 });
