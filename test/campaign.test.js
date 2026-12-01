@@ -1,7 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FACTIONS, LOADOUT, REIMAGINED_GRID_SIZE, SECTOR, SHIP_TEMPLATES } from '../game/constants.js';
-import { abandonEngagement, atDockyard, autoResolveNode, battleSeed, buyDockyard, campaignReport, carriedFleetFrom, createCampaign, dockyardOffers, engageableHere, fleetRecordsFrom, generateSector, homeNodeOf, hullPrice, linksFrom, nodeById, objectiveNodeOf, resolveNodeBattle, resolveStrategy, startNodeBattle, travelTo } from '../game/campaign.js';
+import {
+  abandonEngagement,
+  atDockyard,
+  autoResolveNode,
+  availableRefitSwaps,
+  battleSeed,
+  buyDockyard,
+  CAMPAIGN_DOCKYARD,
+  campaignReport,
+  canScrapShip,
+  CAPTAIN_SPECIALIZATIONS,
+  captainSpecialization,
+  carriedFleetFrom,
+  createCampaign,
+  dockyardOffers,
+  driftAvailableHere,
+  engageableHere,
+  fleetRecordsFrom,
+  FORTRESS_NAMES,
+  generateSector,
+  homeNodeOf,
+  hullPrice,
+  installedRefitsOf,
+  isDriftNode,
+  linksFrom,
+  minSafeCrew,
+  neighborsOf,
+  nodeById,
+  nodeIntelFor,
+  objectiveNodeOf,
+  OPERATION_CONSEQUENCE_IDS,
+  previewNodeBattle,
+  repairCost,
+  resolveDriftNode,
+  resolveNodeBattle,
+  resolveStrategy,
+  scrapShip,
+  scrapValue,
+  STAGING_DISRUPTION_REDUCTION,
+  startEngagement,
+  startNodeBattle,
+  swapRefit,
+  transferableCrew,
+  transferCrew,
+  travelTo,
+  useOverhaulVoucher,
+} from '../game/campaign.js';
 import { createGame, defaultLoadout, spawnDrone } from '../game/state.js';
 import { stripBattleRecordMetadata } from '../game/battle-records.js';
 
@@ -540,12 +586,13 @@ test('a carried prize pays its class bounty once, on the battle it first carries
   const { campaign, nodeId } = campaignAtEnemy();
   const resolved = resolveNodeBattle(battleWithPrize(campaign, nodeId), { strategy: false });
   const node = nodeById(campaign.sector, nodeId);
+  const flagship = resolved.fleet.find((record) => record.id === 'vet-fed-flagship');
   assert.equal(resolved.results[0].bounty, SECTOR.prizeValues['battle-cruiser']);
   assert.equal(resolved.credits, SECTOR.captureCredits[node.type] + SECTOR.prizeValues['battle-cruiser']);
-  assert.ok(resolved.paidPrizes.includes('vet-fed-flagship'));
+  assert.ok(resolved.paidPrizes.includes(flagship.campaignShipId), 'paidPrizes tracks persistent campaignShipId');
 
   // The same prize fights on and carries out of a second battle: no second bounty.
-  const enemyNode = resolved.sector.nodes.find((entry) => entry.owner && entry.owner !== FACTIONS.FEDERATION && entry.id !== nodeId);
+  const enemyNode = resolved.sector.nodes.find((entry) => entry.owner && entry.owner !== FACTIONS.FEDERATION && entry.id !== nodeId && entry.kind !== 'operation');
   assert.ok(enemyNode, 'the sector still holds an enemy node');
   const staged = { ...resolved, currentNode: enemyNode.id };
   const second = resolveNodeBattle(battleWithPrize(staged, enemyNode.id), { strategy: false });
@@ -594,13 +641,13 @@ test('the dockyard prices wounds, and buying puts the record back in order', () 
   };
   const offers = dockyardOffers(campaign);
   const base = SHIP_TEMPLATES['battle-cruiser'];
+  const woundedFlagship = campaign.fleet.find((record) => record.id === 'vet-fed-flagship');
   const shieldOffer = offers.find((offer) => offer.id === 'shields:vet-fed-flagship');
   const crewOffer = offers.find((offer) => offer.id === 'crew:vet-fed-flagship');
   const sysOffer = offers.find((offer) => offer.id === 'systems:vet-fed-flagship');
-  assert.equal(shieldOffer.cost, Math.ceil((base.shields - 100) * SECTOR.dockyard.shieldRate));
-  assert.equal(crewOffer.cost, Math.ceil((base.crew - 100) * SECTOR.dockyard.crewRate));
-  const missingUnits = (base.systems.engines - 2) + 1;
-  assert.equal(sysOffer.cost, missingUnits * SECTOR.dockyard.systemRate, 'burnt engine units plus one burnt phaser unit');
+  assert.equal(shieldOffer.cost, repairCost(woundedFlagship, 'shields'));
+  assert.equal(crewOffer.cost, repairCost(woundedFlagship, 'crew'));
+  assert.equal(sysOffer.cost, repairCost(woundedFlagship, 'systems'), 'burnt engine units plus one burnt phaser unit');
 
   const shielded = buyDockyard(campaign, shieldOffer.id);
   const flagship = shielded.fleet.find((record) => record.id === 'vet-fed-flagship');
@@ -655,7 +702,7 @@ test('a spent drone bay can be rebuilt, and commissions join the fleet unbudgete
   const carrier = campaign.fleet.find((record) => record.className === 'Carrier');
   const rebuilt = buyDockyard(campaign, `bay:${carrier.id}`);
   assert.ok(!rebuilt.fleet.find((record) => record.id === carrier.id).dronesLaunched, 'the bay is whole again');
-  assert.equal(rebuilt.credits, 500 - SECTOR.dockyard.bay);
+  assert.equal(rebuilt.credits, 500 - CAMPAIGN_DOCKYARD.bay);
 
   const commissioned = buyDockyard(rebuilt, 'buy:scout');
   const scout = commissioned.fleet[commissioned.fleet.length - 1];
@@ -861,4 +908,470 @@ test('the campaign report grades the run off the summaries the save keeps', () =
   assert.equal(report.hulls, base.fleet.length);
   assert.equal(report.aces.length, 1);
   assert.match(report.aces[0], /\(3 kills\)/);
+});
+
+
+// --- Stream 5: Living Sector Campaign (Economy, M4/M5 Operations, Stakes) ---
+
+test('rebalanced dockyard makes repairing any battered veteran strictly cheaper than buying a fresh hull', () => {
+  for (const kind of LOADOUT.classOrder) {
+    const template = SHIP_TEMPLATES[kind];
+    const gutted = {
+      id: `vet-test-${kind}`,
+      name: 'Battered',
+      kind,
+      className: template.className,
+      shields: 0,
+      crew: 1,
+      systems: Object.fromEntries(Object.keys(template.systems).map((sys) => [sys, 0])),
+    };
+    const totalRepair = repairCost(gutted, 'shields') + repairCost(gutted, 'crew') + repairCost(gutted, 'systems');
+    const freshCost = hullPrice(kind);
+    assert.ok(totalRepair < freshCost, `${kind}: worst-case full repair (${totalRepair} cr) must be cheaper than commissioning fresh (${freshCost} cr)`);
+    assert.ok(repairCost(gutted, 'shields') >= 1 && repairCost(gutted, 'crew') >= 1 && repairCost(gutted, 'systems') >= 1);
+  }
+  const batteredCruiser = {
+    id: 'vet-cruiser',
+    name: 'Veteran',
+    kind: 'cruiser',
+    className: 'Cruiser',
+    shields: 20,
+    crew: 30,
+    systems: { engines: 1, phasers: 2, photons: 0, tractor: 1, scanner: 2, mapper: 1, transporter: 1, radio: 1, reactor: 2 },
+  };
+  const cruiserTotal = repairCost(batteredCruiser, 'shields') + repairCost(batteredCruiser, 'crew') + repairCost(batteredCruiser, 'systems');
+  assert.ok(cruiserTotal <= 12 && cruiserTotal < hullPrice('cruiser'), `battered cruiser total (${cruiserTotal}) is well below 16 cr`);
+  assert.equal(CAMPAIGN_DOCKYARD.bay, 12);
+});
+
+test('scrapShip converts surplus/captured non-flagship hulls into salvage credits and overhaul vouchers', () => {
+  const base = createCampaign({ seed: 'scrap-test' });
+  const flagship = base.fleet.find((s) => s.id === 'vet-fed-flagship');
+  assert.equal(canScrapShip(base, flagship.id), false, 'Federation flagship cannot be scrapped');
+  assert.equal(scrapShip(base, flagship.id), base);
+
+  const cruiser = base.fleet.find((s) => s.kind === 'cruiser');
+  assert.equal(canScrapShip(base, cruiser.id), true);
+  assert.deepEqual(scrapValue(cruiser), { credits: 8, voucher: false });
+  const afterCruiser = scrapShip(base, cruiser.id);
+  assert.equal(afterCruiser.fleet.length, base.fleet.length - 1);
+  assert.equal(afterCruiser.credits, 8);
+  assert.equal(afterCruiser.earned, 8);
+  assert.equal(afterCruiser.overhaulVouchers, 0);
+  assert.equal(afterCruiser.serviceRecords.roster[cruiser.campaignShipId].status, 'decommissioned');
+
+  const carrier = afterCruiser.fleet.find((s) => s.kind === 'carrier');
+  assert.deepEqual(scrapValue(carrier), { credits: 16, voucher: true }, 'heavy hulls yield an overhaul voucher');
+  const afterCarrier = scrapShip(afterCruiser, carrier.id);
+  assert.equal(afterCarrier.credits, 24);
+  assert.equal(afterCarrier.overhaulVouchers, 1);
+
+  // Cannot scrap last surviving ship.
+  const solo = { ...base, fleet: [cruiser] };
+  assert.equal(canScrapShip(solo, cruiser.id), false);
+  assert.equal(scrapShip(solo, cruiser.id), solo);
+});
+
+test('transferCrew shifts crew safely between docked ships while enforcing minimum safe crew on donor', () => {
+  const base = createCampaign({ seed: 'crew-transfer' });
+  const donor = base.fleet.find((s) => s.kind === 'carrier'); // 240 crew, minSafe 60
+  const recipient = base.fleet.find((s) => s.kind === 'cruiser'); // 140 crew
+  const wounded = {
+    ...base,
+    fleet: base.fleet.map((s) => (s.id === recipient.id ? { ...s, crew: 20 } : s)),
+  };
+  assert.equal(minSafeCrew(donor), 60);
+  assert.equal(transferableCrew(donor, wounded.fleet.find((s) => s.id === recipient.id)), 120);
+
+  const transferred = transferCrew(wounded, donor.id, recipient.id, 50);
+  assert.equal(transferred.fleet.find((s) => s.id === donor.id).crew, 190);
+  assert.equal(transferred.fleet.find((s) => s.id === recipient.id).crew, 70);
+
+  // Attempting to over-drain donor clamps safely at minSafeCrew.
+  const clamped = transferCrew(
+    { ...wounded, fleet: wounded.fleet.map((s) => (s.id === donor.id ? { ...s, crew: 70 } : s)) },
+    donor.id,
+    recipient.id,
+    50,
+  );
+  assert.equal(clamped.fleet.find((s) => s.id === donor.id).crew, minSafeCrew(donor));
+  assert.equal(clamped.fleet.find((s) => s.id === recipient.id).crew, 30);
+
+  // Away from dockyard is a no-op.
+  const { campaign: away } = campaignAtEnemy();
+  assert.equal(transferCrew(away, away.fleet[0].id, away.fleet[1].id, 10), away);
+});
+
+test('modular refits can be moved cleanly between docked hulls at zero credit cost', () => {
+  let campaign = { ...createCampaign({ seed: 'modular-refit' }), credits: 100 };
+  const donor = campaign.fleet.find((s) => s.id === 'vet-fed-flagship');
+  const recipient = campaign.fleet.find((s) => s.kind === 'cruiser');
+  assert.deepEqual(availableRefitSwaps(campaign), []);
+
+  campaign = buyDockyard(campaign, `refit:${donor.id}:phasers`);
+  assert.deepEqual(installedRefitsOf(campaign.fleet.find((s) => s.id === donor.id)), ['phasers']);
+  const swaps = availableRefitSwaps(campaign);
+  assert.ok(swaps.some((s) => s.fromShipId === donor.id && s.toShipId === recipient.id && s.refitId === 'phasers'));
+
+  const creditsBefore = campaign.credits;
+  const swapped = swapRefit(campaign, donor.id, recipient.id, 'phasers');
+  assert.equal(swapped.credits, creditsBefore, 'refit swaps are free at dockyard');
+  assert.equal(swapped.fleet.find((s) => s.id === donor.id).systems.phasers, SHIP_TEMPLATES['battle-cruiser'].systems.phasers);
+  assert.equal(swapped.fleet.find((s) => s.id === recipient.id).systems.phasers, SHIP_TEMPLATES.cruiser.systems.phasers + 1);
+  assert.deepEqual(installedRefitsOf(swapped.fleet.find((s) => s.id === recipient.id)), ['phasers']);
+  assert.equal(swapRefit(swapped, donor.id, recipient.id, 'phasers'), swapped, 'donor no longer owns module');
+});
+
+test('overhaul vouchers fully restore a battered hull and clean scars for zero credits', () => {
+  const base = { ...createCampaign({ seed: 'voucher-test' }), overhaulVouchers: 1, credits: 0 };
+  const target = base.fleet.find((s) => s.kind === 'cruiser');
+  const battered = {
+    ...base,
+    fleet: base.fleet.map((s) => (s.id === target.id
+      ? { ...s, shields: 10, crew: 15, systems: { ...s.systems, engines: 0 }, scars: [{ cause: 'phasers', arc: 'fore', weight: 3 }] }
+      : s)),
+  };
+  const voucherOffer = dockyardOffers(battered).find((o) => o.id === `voucher:${target.id}`);
+  assert.ok(voucherOffer);
+  assert.equal(voucherOffer.cost, 0);
+
+  const restored = useOverhaulVoucher(battered, target.id);
+  const healed = restored.fleet.find((s) => s.id === target.id);
+  assert.equal(healed.shields, SHIP_TEMPLATES.cruiser.shields);
+  assert.equal(healed.crew, SHIP_TEMPLATES.cruiser.crew);
+  assert.equal(healed.systems.engines, SHIP_TEMPLATES.cruiser.systems.engines);
+  assert.ok(!Object.hasOwn(healed, 'scars'));
+  assert.equal(restored.overhaulVouchers, 0);
+  assert.equal(restored.credits, 0);
+});
+
+test('paidPrizes D1 fix tracks persistent campaignShipId without missing fresh slot prizes or double-paying recaptures', () => {
+  const { campaign, nodeId } = campaignAtEnemy();
+  const started1 = startNodeBattle(campaign, nodeId, { battleId: 'd1-one' });
+  const enemy1 = started1.battle.game.ships.find((s) => s.faction !== FACTIONS.FEDERATION && !s.id.endsWith('-flagship'))
+    ?? started1.battle.game.ships.find((s) => s.faction !== FACTIONS.FEDERATION);
+  assert.ok(enemy1);
+  const enemyKind = Object.entries(SHIP_TEMPLATES).find(([, tpl]) => tpl.className === enemy1.className)[0];
+  // Capture enemy1 in battle 1 -> pays bounty once under its persistent campaignShipId.
+  const win1 = resolveNodeBattle({
+    ...started1,
+    battle: {
+      ...started1.battle,
+      game: {
+        ...started1.battle.game,
+        outcome: { kind: 'federation-win' },
+        ships: started1.battle.game.ships.map((s) => (s.id === enemy1.id
+          ? { ...s, faction: FACTIONS.FEDERATION, prize: { from: enemy1.faction, times: 1 } }
+          : s.faction === FACTIONS.FEDERATION ? s : { ...s, status: 'destroyed' })),
+      },
+    },
+  }, { strategy: false });
+  assert.equal(win1.results[0].bounty, SECTOR.prizeValues[enemyKind]);
+  assert.ok(win1.paidPrizes.includes(enemy1.campaignShipId));
+
+  // Lose enemy1, then re-fight a node with the SAME tactical slot id (`enemy1.id`) ->
+  // brand-new hull (`enemy2.campaignShipId !== enemy1.campaignShipId`) MUST still pay!
+  const withoutPrize = {
+    ...win1,
+    fleet: win1.fleet.filter((s) => s.campaignShipId !== enemy1.campaignShipId),
+    sector: { ...win1.sector, nodes: win1.sector.nodes.map((n) => (n.id === nodeId ? { ...n, owner: enemy1.faction } : n)) },
+  };
+  const started2 = startNodeBattle(withoutPrize, nodeId, { battleId: 'd1-two' });
+  const enemy2 = started2.battle.game.ships.find((s) => s.id === enemy1.id);
+  assert.ok(enemy2 && enemy2.campaignShipId !== enemy1.campaignShipId);
+  const win2 = resolveNodeBattle({
+    ...started2,
+    battle: {
+      ...started2.battle,
+      game: {
+        ...started2.battle.game,
+        outcome: { kind: 'federation-win' },
+        ships: started2.battle.game.ships.map((s) => (s.id === enemy2.id
+          ? { ...s, faction: FACTIONS.FEDERATION, prize: { from: enemy2.faction, times: 1 } }
+          : s.faction === FACTIONS.FEDERATION ? s : { ...s, status: 'destroyed' })),
+      },
+    },
+  }, { strategy: false });
+  assert.equal(win2.results[1].bounty, SECTOR.prizeValues[enemyKind], 'a distinct hull reusing the same tactical slot still pays bounty');
+
+  // Recapturing the SAME persistent hull even with a shifted tactical id MUST NOT double-pay.
+  const enemyNode = win2.sector.nodes.find((n) => n.owner && n.owner !== FACTIONS.FEDERATION && n.kind !== 'operation');
+  const started3 = startNodeBattle({ ...win2, currentNode: enemyNode.id }, enemyNode.id, { battleId: 'd1-three' });
+  const win3 = resolveNodeBattle({
+    ...started3,
+    battle: {
+      ...started3.battle,
+      game: {
+        ...started3.battle.game,
+        outcome: { kind: 'federation-win' },
+        ships: started3.battle.game.ships.map((s) => (s.campaignShipId === enemy2.campaignShipId
+          ? { ...s, id: `${s.id}-shifted`, prize: { from: enemy2.faction, times: 2 } }
+          : s.faction === FACTIONS.FEDERATION ? s : { ...s, status: 'destroyed' })),
+      },
+    },
+  }, { strategy: false });
+  assert.equal(win3.results[2].bounty, 0, 'the same persistent hull never double-pays');
+});
+
+test('real-time campaigns persist realtime flag and launch playable battles in real time', () => {
+  const rt = createCampaign({ seed: 'rt-camp', realtime: true });
+  assert.equal(rt.realtime, true);
+  assert.equal(JSON.parse(JSON.stringify(rt)).realtime, true);
+  const enemyNode = nodeById(rt.sector, 'home').next.find((id) => {
+    const node = nodeById(rt.sector, id);
+    return node.owner && node.owner !== FACTIONS.FEDERATION && node.kind !== 'operation';
+  }) ?? rt.sector.nodes.find((n) => n.owner && n.owner !== FACTIONS.FEDERATION && n.kind !== 'operation').id;
+  const started = startEngagement({ ...rt, currentNode: enemyNode }, enemyNode);
+  assert.equal(started.battle.game.realtime, true, 'playable engagement inherits campaign realtime');
+  const auto = autoResolveNode({ ...rt, currentNode: enemyNode }, enemyNode, { maxStardates: 80 });
+  assert.equal(auto.realtime, true, 'campaign stays real-time after headless auto-resolve');
+  assert.equal(auto.battle, null);
+});
+
+test('sectors place distinct Operation nodes whose completion grants typed consequences and carries extracted hulls', () => {
+  const seenOps = new Set();
+  const seenConsequences = new Set();
+  for (let i = 1; i <= 12; i += 1) {
+    const sector = generateSector(`ops-sector-${i}`);
+    const opNodes = sector.nodes.filter((n) => n.kind === 'operation');
+    assert.ok(opNodes.length >= 2, `ops-sector-${i}: places at least 2 operation nodes`);
+    for (const node of opNodes) {
+      assert.ok(['rescue', 'recovery', 'blockade'].includes(node.operationId));
+      assert.ok(OPERATION_CONSEQUENCE_IDS.includes(node.consequence));
+      seenOps.add(node.operationId);
+      seenConsequences.add(node.consequence);
+    }
+  }
+  assert.deepEqual([...seenOps].sort(), ['blockade', 'recovery', 'rescue']);
+  assert.deepEqual([...seenConsequences].sort(), [...OPERATION_CONSEQUENCE_IDS].sort());
+
+  // Verify all 3 typed consequences via objective-aware autoResolveNode:
+  const base = createCampaign({ seed: 'op-conseq-check' });
+  const opNodes = base.sector.nodes.filter((n) => n.kind === 'operation');
+  assert.ok(opNodes.length >= 2);
+  for (const conseqType of OPERATION_CONSEQUENCE_IDS) {
+    const node = opNodes[0];
+    const stagedSector = {
+      ...base.sector,
+      nodes: base.sector.nodes.map((n) => (n.id === node.id ? { ...n, operationId: 'rescue', consequence: conseqType } : n)),
+    };
+    const staged = { ...base, sector: stagedSector, currentNode: node.id };
+    const beforeTargets = node.next.map((id) => nodeById(stagedSector, id)).filter((n) => n?.owner && n.owner !== FACTIONS.FEDERATION);
+    const resolved = autoResolveNode(staged, node.id);
+    assert.equal(resolved.results[0].outcome, 'captured', `${conseqType}: rescue operation auto-resolves cleanly`);
+    assert.ok(resolved.fleet.length >= base.fleet.length + 1, 'rescued Sentinel carries into campaign fleet');
+    assert.ok(resolved.consequences.some((c) => c.type === conseqType));
+    if (conseqType === 'supply-cache') {
+      assert.equal(resolved.overhaulVouchers, 1);
+    } else if (conseqType === 'survey-intel') {
+      const targetId = beforeTargets[0]?.id ?? objectiveNodeOf(resolved.sector).id;
+      const intel = nodeIntelFor(resolved, targetId);
+      assert.ok(intel && intel.ships.length > 0 && Array.isArray(intel.terrain));
+      assert.deepEqual(intel.ships, previewNodeBattle(staged, targetId).ships);
+    } else if (conseqType === 'staging-disruption') {
+      const target = beforeTargets[0] ?? objectiveNodeOf(stagedSector);
+      const afterTarget = nodeById(resolved.sector, target.id);
+      assert.equal(afterTarget.budget, Math.max(LOADOUT.minBudget, target.budget - STAGING_DISRUPTION_REDUCTION));
+    }
+  }
+});
+
+test('objective-aware autoResolveNode runs recovery and blockade campaign operations to completion', () => {
+  for (const opId of ['recovery', 'blockade']) {
+    const base = createCampaign({ seed: `op-auto-${opId}` });
+    const targetNode = base.sector.nodes.find((n) => n.kind === 'operation' && n.operationId === opId)
+      ?? base.sector.nodes.find((n) => n.kind === 'operation');
+    const staged = {
+      ...base,
+      sector: {
+        ...base.sector,
+        nodes: base.sector.nodes.map((n) => (n.id === targetNode.id ? { ...n, operationId: opId } : n)),
+      },
+      currentNode: targetNode.id,
+    };
+    const resolved = autoResolveNode(staged, targetNode.id);
+    assert.equal(resolved.battle, null);
+    assert.equal(resolved.results[0].operation, true);
+    assert.equal(resolved.results[0].operationId, opId);
+    assert.equal(resolved.results[0].outcome, 'captured');
+    if (opId === 'recovery') {
+      assert.ok(resolved.fleet.some((s) => s.name === 'Sovereign' && s.prize), 'recovered derelict prize joins campaign fleet');
+      assert.ok(resolved.results[0].bounty > 0, 'recovered derelict pays its prize bounty');
+    } else {
+      assert.ok(resolved.fleet.some((s) => s.name === 'Halcyon'), 'escorted convoy hull carries out cleanly');
+    }
+  }
+});
+
+test('active drift nodes offer explore (1 strategic turn + seeded encounter) vs bypass (0 turn cost)', () => {
+  let driftCampaign = null;
+  let driftNode = null;
+  for (let i = 1; i <= 20 && !driftNode; i += 1) {
+    const c = createCampaign({ seed: `drift-choice-${i}` });
+    const node = c.sector.nodes.find((n) => isDriftNode(n));
+    if (node) { driftCampaign = { ...c, currentNode: node.id }; driftNode = node; }
+  }
+  assert.ok(driftNode);
+  assert.equal(driftAvailableHere(driftCampaign), true);
+
+  const bypassed = resolveDriftNode(driftCampaign, 'bypass');
+  assert.equal(bypassed.turn, driftCampaign.turn, 'bypass costs 0 strategic turns');
+  assert.equal(driftAvailableHere(bypassed), false, 'resolved drift node cannot be re-entered');
+  assert.equal(nodeById(bypassed.sector, driftNode.id).drift.choice, 'bypass');
+
+  const exploredA = resolveDriftNode(driftCampaign, 'explore', { strategy: false });
+  const exploredB = resolveDriftNode(driftCampaign, 'explore', { strategy: false });
+  assert.deepEqual(stripBattleRecordMetadata(exploredA), stripBattleRecordMetadata(exploredB), 'explore is deterministic');
+  assert.equal(exploredA.turn, driftCampaign.turn + 1, 'explore spends 1 strategic turn');
+  assert.equal(driftAvailableHere(exploredA), false);
+  assert.ok(['salvage-credits', 'derelict-hull', 'merchant-convoy', 'intel-cache'].includes(nodeById(exploredA.sector, driftNode.id).drift.outcome.kind));
+});
+
+test('topology-aware enemy strategy never teleports raids onto Xanadu across Federation-held column 1', () => {
+  const base = createCampaign({ seed: 'topo-guard' });
+  const enemy = base.sector.enemies[0];
+  // Column 0 (home) and all of Column 1 are Federation-held; Columns 2–4 are enemy.
+  const buffered = {
+    ...base,
+    sector: {
+      ...base.sector,
+      enemies: [enemy],
+      nodes: base.sector.nodes.map((node) => (node.column <= 1
+        ? { ...node, owner: FACTIONS.FEDERATION }
+        : { ...node, owner: enemy })),
+    },
+  };
+  for (let turn = 1; turn <= 30; turn += 1) {
+    const next = resolveStrategy({ ...buffered, turn });
+    assert.notEqual(next.threat?.nodeId, 'home', `turn ${turn}: Xanadu cannot be raided while column 1 is Federation-held`);
+  }
+  // Also verify neighborsOf is symmetric across links.
+  const home = homeNodeOf(base.sector);
+  for (const col1Id of home.next) {
+    assert.ok(neighborsOf(base.sector, col1Id).includes('home'));
+    assert.ok(neighborsOf(base.sector, 'home').includes(col1Id));
+  }
+});
+
+test('final objective battle spawns an Enemy Starbase Fortress matching Xanadu stats', () => {
+  const campaign = createCampaign({ seed: 'fortress-siege' });
+  const obj = objectiveNodeOf(campaign.sector);
+  assert.equal(obj.fortress, true);
+  const started = startNodeBattle({ ...campaign, currentNode: obj.id }, obj.id);
+  const fortress = started.battle.game.ships.find((s) => s.fortress);
+  assert.ok(fortress, 'final objective spawns an Enemy Starbase Fortress');
+  assert.equal(fortress.className, 'Starbase');
+  assert.equal(fortress.faction, obj.owner);
+  assert.equal(fortress.name, FORTRESS_NAMES[obj.owner]);
+  assert.equal(fortress.shields, SHIP_TEMPLATES.starbase.shields);
+  assert.equal(fortress.crew, SHIP_TEMPLATES.starbase.crew);
+  assert.equal(fortress.x, REIMAGINED_GRID_SIZE / 2);
+  assert.equal(fortress.y, REIMAGINED_GRID_SIZE / 2);
+});
+
+test('recurring scarred Nemesis emerges from survival, returns on later faction nodes with scars, and can be defeated', () => {
+  const { campaign, nodeId } = campaignAtEnemy();
+  const node = nodeById(campaign.sector, nodeId);
+  const started = startNodeBattle(campaign, nodeId, { battleId: 'nem-1' });
+  const flagship = started.battle.game.ships.find((s) => s.faction === node.owner && s.id.endsWith('-flagship'));
+  assert.ok(flagship);
+  const scar = { cause: 'phasers', arc: 'fore', weight: 4 };
+  // Enemy flagship kills a Federation hull and survives a retreated engagement -> crowned Nemesis!
+  const afterRetreat = resolveNodeBattle({
+    ...started,
+    battle: {
+      ...started.battle,
+      game: {
+        ...started.battle.game,
+        outcome: { kind: 'hopeless-draw' },
+        ships: started.battle.game.ships.map((s) => (s.id === flagship.id ? { ...s, kills: 2, scars: [scar] } : s)),
+      },
+    },
+  }, { strategy: false });
+  assert.ok(afterRetreat.nemesis);
+  assert.equal(afterRetreat.nemesis.status, 'active');
+  assert.equal(afterRetreat.nemesis.name, flagship.name);
+  assert.equal(afterRetreat.nemesis.captain, flagship.captain);
+  assert.equal(afterRetreat.nemesis.faction, node.owner);
+  assert.equal(afterRetreat.nemesis.kills, 2);
+  assert.deepEqual(afterRetreat.nemesis.scars, [scar]);
+
+  // Later node owned by the same faction deploys the scarred Nemesis as vendetta hunter.
+  const laterNode = afterRetreat.sector.nodes.find((n) => n.id !== nodeId && n.owner === node.owner && n.kind !== 'operation')
+    ?? objectiveNodeOf(afterRetreat.sector);
+  const stagedLater = {
+    ...afterRetreat,
+    sector: { ...afterRetreat.sector, nodes: afterRetreat.sector.nodes.map((n) => (n.id === laterNode.id ? { ...n, owner: node.owner } : n)) },
+    currentNode: laterNode.id,
+  };
+  const rematch = startNodeBattle(stagedLater, laterNode.id, { battleId: 'nem-2' });
+  const returned = rematch.battle.game.ships.find((s) => s.nemesis);
+  assert.ok(returned, 'Nemesis returns in later battle');
+  assert.equal(returned.name, flagship.name);
+  assert.equal(returned.captain, flagship.captain);
+  assert.equal(returned.kills, 2);
+  assert.deepEqual(returned.scars, [scar]);
+  assert.equal(rematch.battle.game.vendettaShipId, returned.id);
+
+  // Destroying the Nemesis marks them defeated.
+  const defeated = resolveNodeBattle({
+    ...rematch,
+    battle: {
+      ...rematch.battle,
+      game: {
+        ...rematch.battle.game,
+        outcome: { kind: 'federation-win' },
+        ships: rematch.battle.game.ships.map((s) => (s.faction === FACTIONS.FEDERATION ? s : { ...s, status: 'destroyed' })),
+      },
+    },
+  }, { strategy: false });
+  assert.equal(defeated.nemesis.status, 'defeated');
+  assert.ok(defeated.news.some((entry) => entry.text.includes('finally defeated')));
+});
+
+test('captain specializations deploy tactical tuning, damage-control patches, and boarding bounty bonus', () => {
+  const { campaign, nodeId } = campaignAtEnemy();
+  const base = {
+    ...campaign,
+    fleet: campaign.fleet.map((ship, idx) => {
+      if (idx === 0) return { ...ship, kills: 3, specialization: 'gunnery' };
+      if (idx === 1) return { ...ship, kills: 2, specialization: 'damage-control' };
+      if (idx === 2) return { ...ship, kills: 2, specialization: 'boarding' };
+      return ship;
+    }),
+  };
+  assert.equal(captainSpecialization(base.fleet[0], base.serviceRecords).id, 'gunnery');
+  assert.equal(CAPTAIN_SPECIALIZATIONS.gunnery.label, 'Gunnery');
+
+  const started = startNodeBattle(base, nodeId, { battleId: 'spec-1' });
+  const gunneryShip = started.battle.game.ships.find((s) => s.id === base.fleet[0].id);
+  assert.equal(gunneryShip.specialization, 'gunnery');
+  assert.ok(started.battle.game.power?.[gunneryShip.id]?.weapons >= 7, 'gunnery specialist deploys with weapons reactor tuning');
+
+  const dcId = base.fleet[1].id;
+  const enemyHull = started.battle.game.ships.find((s) => s.faction !== FACTIONS.FEDERATION);
+  const enemyKind = Object.entries(SHIP_TEMPLATES).find(([, tpl]) => tpl.className === enemyHull.className)[0];
+  const resolved = resolveNodeBattle({
+    ...started,
+    battle: {
+      ...started.battle,
+      game: {
+        ...started.battle.game,
+        outcome: { kind: 'federation-win' },
+        ships: started.battle.game.ships.map((s) => {
+          if (s.id === dcId) return { ...s, shields: 50, systems: { ...s.systems, engines: 1 } };
+          if (s.id === enemyHull.id) return { ...s, faction: FACTIONS.FEDERATION, prize: { from: enemyHull.faction, times: 1 } };
+          return s.faction === FACTIONS.FEDERATION ? s : { ...s, status: 'destroyed' };
+        }),
+      },
+    },
+  }, { strategy: false });
+
+  // Damage Control specialist received automatic +15% shield patch and +1 engine unit between battles!
+  const patchedDc = resolved.fleet.find((s) => s.id === dcId);
+  assert.ok(patchedDc.shields > 50, 'damage-control patches shields between battles');
+  assert.equal(patchedDc.systems.engines, 2, 'damage-control patches 1 damaged subsystem unit between battles');
+
+  // Boarding specialist boosted prize bounty by +20%!
+  assert.equal(resolved.results[0].bounty, Math.ceil(SECTOR.prizeValues[enemyKind] * 1.2));
 });

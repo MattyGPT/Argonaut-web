@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ACE_KILLS, FACTIONS, SECTOR } from '../game/constants.js';
-import { abandonEngagement, autoResolveNode, buyDockyard, createCampaign, nodeById, resolveNodeBattle, startNodeBattle } from '../game/campaign.js';
-import { campaignMemorial, ensureCampaignServiceRecords, ingestBattleServiceRecords, latestEngagement, serviceRecordFor } from '../game/service-records.js';
+import { abandonEngagement, autoResolveNode, buyDockyard, createCampaign, nodeById, resolveNodeBattle, scrapShip, startNodeBattle, swapRefit, transferCrew } from '../game/campaign.js';
+import { CAPTAIN_SPECIALIZATIONS, CAPTAIN_SPECIALIZATION_IDS, campaignMemorial, captainSpecialization, ensureCampaignServiceRecords, ingestBattleServiceRecords, latestEngagement, serviceRecordFor } from '../game/service-records.js';
 import { stripBattleRecordMetadata, withBattleRecords } from '../game/battle-records.js';
 import { resolveAutopilotTurn, resolveComputerTurns } from '../game/turns.js';
 import { sectorSideHtml } from '../ui/sector.js';
@@ -256,4 +256,57 @@ test('a real direct tow kill remains separately recognized in campaign service w
   const next = atEnemy(resolved);
   const continued = finish(startNodeBattle(next, next.currentNode));
   assert.equal(serviceRecordFor(continued, actor.campaignShipId).directTowKills, credited.length);
+});
+
+
+test('captainSpecialization is deterministic, threshold-gated (>=2 kills or >=2 engagements), and persists in service records', () => {
+  const base = createCampaign({ seed: 'spec-records' });
+  for (const ship of base.fleet) {
+    assert.equal(captainSpecialization(ship, base.serviceRecords), null, 'fresh turn-0 hull has no specialization yet');
+  }
+  assert.equal(captainSpecialization({ ...base.fleet[0], kills: 1 }, base.serviceRecords), null);
+  assert.equal(captainSpecialization({ ...base.fleet[0], kills: 3 }, base.serviceRecords).id, 'gunnery');
+  const scout = base.fleet.find((s) => s.kind === 'scout');
+  assert.equal(captainSpecialization({ ...scout, kills: 2 }, base.serviceRecords).id, 'helm');
+  const carrier = base.fleet.find((s) => s.kind === 'carrier');
+  assert.equal(captainSpecialization({ ...carrier, kills: 2 }, base.serviceRecords).id, 'boarding');
+
+  // Verify deterministic assignment across surviving 2-engagement cruisers covers all specializations cleanly.
+  const seen = new Set();
+  for (let i = 0; i < 40; i += 1) {
+    const spec = captainSpecialization({ id: `vet-c-${i}`, campaignShipId: `hull-${i}`, className: 'Cruiser', captain: `Cap-${i}`, engagements: 2 });
+    assert.ok(spec && CAPTAIN_SPECIALIZATION_IDS.includes(spec.id));
+    seen.add(spec.id);
+  }
+  assert.deepEqual([...seen].sort(), [...CAPTAIN_SPECIALIZATION_IDS].sort(), 'all 4 specializations are reachable');
+
+  // Finalizing 2 engagements persists specialization on both roster and fleet record.
+  let campaign = atEnemy(base);
+  const firstId = campaign.fleet[0].campaignShipId;
+  campaign = finish(startNodeBattle(campaign, campaign.currentNode, { battleId: 'spec-e1' }));
+  campaign = atEnemy(campaign);
+  campaign = finish(startNodeBattle(campaign, campaign.currentNode, { battleId: 'spec-e2' }));
+  const record = serviceRecordFor(campaign, firstId);
+  assert.ok(record.specialization && CAPTAIN_SPECIALIZATIONS[record.specialization]);
+  assert.equal(campaign.fleet.find((s) => s.campaignShipId === firstId).specialization, record.specialization);
+});
+
+test('decommissioning, crew transfer, and refit swaps record clean service history without polluting the memorial', () => {
+  let campaign = { ...createCampaign({ seed: 'dock-history' }), credits: 100 };
+  const cruiser = campaign.fleet.find((s) => s.kind === 'cruiser');
+  const scrapped = scrapShip(campaign, cruiser.id);
+  assert.equal(serviceRecordFor(scrapped, cruiser.campaignShipId).status, 'decommissioned');
+  assert.equal(serviceRecordFor(scrapped, cruiser.campaignShipId).milestones.at(-1).kind, 'decommissioned');
+  assert.equal(campaignMemorial(scrapped).length, 0, 'scrapped hulls are decommissioned, not fallen memorial losses');
+
+  const carrier = scrapped.fleet.find((s) => s.kind === 'carrier');
+  const other = scrapped.fleet.find((s) => s.kind === 'scout');
+  const wounded = { ...scrapped, fleet: scrapped.fleet.map((s) => (s.id === other.id ? { ...s, crew: 10 } : s)) };
+  const transferred = transferCrew(wounded, carrier.id, other.id, 20);
+  assert.equal(serviceRecordFor(transferred, other.campaignShipId).current.crew, 30);
+  assert.equal(serviceRecordFor(transferred, carrier.campaignShipId).milestones.at(-1).kind, 'crew-transfer');
+
+  const refitted = buyDockyard(transferred, `refit:${carrier.id}:phasers`);
+  const swapped = swapRefit(refitted, carrier.id, other.id, 'phasers');
+  assert.equal(serviceRecordFor(swapped, other.campaignShipId).milestones.at(-1).kind, 'refit-swap');
 });
