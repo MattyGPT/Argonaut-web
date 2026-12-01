@@ -1,6 +1,6 @@
 import { commandPriorities, commandPrioritiesMarkup, commandOrderLines } from './command-priorities.js';
 import { compactContactIds, previousCompactContacts } from './contacts.js';
-import { ARCS, DOCKING, FACTIONS, GRID_SIZE, MANEUVER, POWER_SINKS, PRIZE, RANGES, REALTIME, REFITS, STANCES, TERRAIN } from '../game/constants.js';
+import { ARCS, DOCKING, DRONE_MODES, FACTIONS, GRID_SIZE, MANEUVER, POWER_SINKS, PRIZE, RANGES, REALTIME, REFITS, STANCES, TERRAIN } from '../game/constants.js';
 import { actionAvailability, canLaunchDrones, REALTIME_COOLDOWN, sensorContact } from '../game/actions.js';
 import { scenarioFor, scenarioProgress } from '../game/scenarios.js';
 import { isOperation } from '../game/operations.js';
@@ -14,10 +14,15 @@ import {
   alertLevel,
   arcFocusOf,
   arcsOf,
+  autoDistributeFleetSurplus,
   crewCapacity,
   describeOrder,
   distance,
   dockedAt,
+  droneModeOf,
+  dronesOf,
+  factionTrait,
+  heldRelaysOf,
   movementCapacity,
   maintainedTowPair,
   facingOf,
@@ -29,6 +34,7 @@ import {
   isDrone,
   isImmovable,
   isNeutral,
+  isSensorPingActive,
   isSpectator,
   isTractorHeld,
   nebulaHides,
@@ -45,6 +51,8 @@ import {
   systemUnits,
   templateSystems,
   turnBudgetRemaining,
+  turnRateOf,
+  weaponRange,
 } from '../game/state.js';
 
 import { commandHistoryHtml } from './command-history.js';
@@ -596,7 +604,9 @@ export const terminalGroupNarrative = (group) => {
 const ORDER_BUTTONS = Object.freeze([
   ['focus', 'Focus with fleet'],
   ['hold', 'Hold position'],
-  ['rescue', 'Rescue Sentinel'],
+  ['relay', 'Hold relay…'],
+  ['rally', 'Rally…'],
+  ['rescue', 'Rescue'],
   ['recover', 'Recover prize'],
   ['withdraw', 'Withdraw'],
   ['escort', 'Escort…'],
@@ -610,16 +620,72 @@ const ORDER_BUTTONS = Object.freeze([
   ['launch', 'Launch drones'],
 ]);
 
-/** The order buttons a war mode offers: `board` and `launch` are Reimagined-only. */
-const orderButtonsFor = (game, ship) => ORDER_BUTTONS.filter(([type]) => {
-  if (type === 'recover') return game.reimagined && !game.realtime && game.operation && !game.operation.result && ![game.playerShipId, game.operation.targetId, game.operation.prizeId].includes(ship.id);
-  if (type === 'rescue') return game.reimagined && !game.realtime && game.operation?.primary === 'pending' && ship.id !== game.playerShipId && ship.id !== game.operation.targetId;
-  if (type === 'board') return game.reimagined;
-  // The bay order only appears where the rules would accept it: a Reimagined
-  // carrier whose complement is still aboard.
-  if (type === 'launch') return canLaunchDrones(game, ship);
-  return true;
+/** The order buttons a war mode offers: `board`, `launch`, `relay`, `rally`, `rescue`, `recover` are Reimagined-only. */
+const orderButtonsFor = (game, ship) => ORDER_BUTTONS
+  .filter(([type]) => {
+    if (type === 'relay') return game.reimagined && !isImmovable(ship) && (game.terrain ?? []).some((f) => f.type === 'relay');
+    if (type === 'rally') return game.reimagined && !isImmovable(ship);
+    if (type === 'recover') {
+      if (!game.reimagined || isImmovable(ship) || isDrone(ship)) return false;
+      if (game.operation) return !game.realtime && !game.operation.result && ![game.playerShipId, game.operation.targetId, game.operation.prizeId].includes(ship.id);
+      return systemUnits(ship, 'engines') > 0 && systemUnits(ship, 'transporter') > 0 && ship.crew > 1;
+    }
+    if (type === 'rescue') {
+      if (!game.reimagined || isImmovable(ship) || isDrone(ship) || ship.id === game.playerShipId) return false;
+      if (game.operation) return !game.realtime && game.operation.primary === 'pending' && ship.id !== game.operation.targetId;
+      return systemUnits(ship, 'tractor') > 0 && systemUnits(ship, 'engines') > 0;
+    }
+    if (type === 'board') return game.reimagined;
+    // The bay order only appears where the rules would accept it: a Reimagined
+    // carrier whose complement is still aboard.
+    if (type === 'launch') return canLaunchDrones(game, ship);
+    return true;
+  })
+  .map(([type, label]) => [type, type === 'rescue' && game.operation ? 'Rescue Sentinel' : label]);
+
+const STANCE_TIPS = Object.freeze({
+  standard: 'Standard stance — neutral balance',
+  firing: 'Firing stance — sharper aim, easier to hit',
+  evasive: 'Evasive stance — harder to hit, less accurate',
+  silent: 'Silent running — halved detection signature, weapons offline, halved shield regen',
 });
+
+const DRONE_MODE_TIPS = Object.freeze({
+  screen: 'Screen — escort the carrier and engage close threats',
+  harass: 'Harass — disrupt enemy flanks and firing stances',
+  scout: 'Scout — push ahead into fog and nebulae to spot contacts',
+});
+
+/** One-line Faction Signature Hardware trait pill (Reimagined only, builder-keyed). */
+const traitBadgeHtml = (game, ship) => {
+  if (!game?.reimagined || !ship) return '';
+  const trait = factionTrait(ship, game);
+  if (!trait) return '';
+  const captured = Boolean(ship.prize || (ship.originFaction && ship.originFaction !== ship.faction));
+  return `<span class="trait-line"><span class="trait-pill ${escapeJournal(trait.faction)}" title="${escapeJournal(trait.summary)}">${escapeJournal(trait.name)}</span>${captured ? ` <span class="trait-captured">Captured ${escapeJournal(trait.faction)} hull</span>` : ''}</span>`;
+};
+
+/** Free carrier drone wing mode selector (Screen | Harass | Scout), Reimagined only. */
+const droneWingBar = (game, ship, view = {}, { inMenu = false } = {}) => {
+  if (!game?.reimagined || !ship || game.outcome || isSpectator(game) || view.playbackLocked) return '';
+  const actor = getShip(game, game.playerShipId);
+  const carrier = ship.droneOf ? getShip(game, ship.droneOf) : ship;
+  if (!carrier || !isActive(carrier) || carrier.className !== 'Carrier' || carrier.faction !== actor?.faction) return '';
+  const liveDrones = dronesOf(game, carrier.id);
+  if (!liveDrones.length) return '';
+  const current = droneModeOf(game, carrier);
+  const locked = game.phase !== 'player' || view.battlePaused ? ' disabled' : '';
+  const buttons = DRONE_MODES.map((mode) => (
+    `<button type="button" class="${inMenu ? 'drone-mode-btn' : 'stance-btn drone-mode-btn'}${current.mode === mode ? ' current' : ''}" data-drone-mode="${mode}" data-drone-ship="${escapeJournal(carrier.id)}" aria-pressed="${current.mode === mode ? 'true' : 'false'}" title="${escapeJournal(DRONE_MODE_TIPS[mode] ?? mode)}"${locked}>${cap(mode)}</button>`
+  )).join('');
+  if (inMenu) {
+    return `<p class="menu-sub">Drone wing (${liveDrones.length} live) — current mode ${escapeJournal(cap(current.mode))}:</p><div class="order-grid drone-mode-grid">${buttons}</div>`;
+  }
+  return `<div class="stance-bar drone-wing-bar" data-console-key="drone-wing">`
+    + `<div class="power-head"><span>Drone wing (${liveDrones.length})</span><span class="heading-now">${escapeJournal(cap(current.mode))}</span></div>`
+    + `<div class="stance-grid drone-mode-grid">${buttons}</div>`
+    + `</div>`;
+};
 
 /** How the fleet report and the ship menu read a prize of war (round 17). */
 const prizeNote = (ship) => {
@@ -678,7 +744,10 @@ const menuCommands = (game, actor, ship) => {
   if (isActive(ship) && ship.faction === actor?.faction) {
     const friendly = [];
     if (pair?.target.id === ship.id) friendly.push(['tow-release', 'Release tow']);
-    else if (game.reimagined && !isDrone(ship)) friendly.push(['tow-start', 'Maintain tow']);
+    else if (game.reimagined && !isDrone(ship)) {
+      friendly.push(['tow-start', 'Maintain tow']);
+      if (!isImmovable(ship) && systemUnits(ship, 'engines') > 0) friendly.push(['tow-slingshot', 'Tractor slingshot']);
+    }
     if (game.reimagined && isRescueTowTarget(game, ship.id)) friendly.push(['tractor-direct', 'Single pull toward extraction…']);
     else if (game.reimagined && ship.encounter?.type === 'distress') friendly.push(['tractor-direct', 'Direct tow…']);
     if (!isDrone(ship)) friendly.push(['transport', 'Transport crew']);
@@ -713,21 +782,28 @@ export const updateTargetReadiness = (game, view = {}) => {
   }
   for (const button of document.querySelectorAll?.('[data-ship-command]') ?? []) {
     const type = button.dataset.shipCommand === 'tractor-direct' ? 'tractor' : button.dataset.shipCommand;
-    const result = targetExplanation(game, { type, targetId: button.dataset.shipTarget, ...(type === 'transport' ? { amount: 1 } : {}) }, { ...view, arcPreview: false, compact: true });
+    const slingshot = button.dataset.shipSlingshot === 'true';
+    const result = targetExplanation(game, {
+      type,
+      targetId: button.dataset.shipTarget,
+      ...(slingshot ? { slingshot: true } : {}),
+      ...(type === 'transport' ? { amount: 1 } : {}),
+    }, { ...view, arcPreview: false, compact: true });
     button.disabled = !result.available || Boolean(view.playbackLocked);
     const reason = document.getElementById?.(button.getAttribute('aria-describedby'));
     if (reason) reason.textContent = result.text;
   }
   for (const button of document.querySelectorAll?.('[data-command]') ?? []) {
-    if (!targetedCommands.has(button.dataset.command)) continue;
+    if (!targetedCommands.has(button.dataset.command) && button.dataset.command !== 'sensor-ping') continue;
     const result = actionAvailability(game, { type: button.dataset.command });
     const unavailable = !result.available && !result.requiresTarget;
     button.disabled = unavailable || Boolean(view.battlePaused) || Boolean(view.playbackLocked) || isSpectator(game);
     const reason = document.getElementById?.(`command-${button.dataset.command}-reason`);
     if (reason) {
+      const pingAlreadyShown = button.dataset.command === 'sensor-ping' && isSensorPingActive(game, actor);
       reason.textContent = view.battlePaused
         ? 'Resolving orders — command unavailable.'
-        : (isSpectator(game) || view.playbackLocked)
+        : (isSpectator(game) || view.playbackLocked || pingAlreadyShown)
           ? ''
           : unavailable ? result.reason : '';
       reason.hidden = !reason.textContent;
@@ -758,14 +834,19 @@ const shipMenu = (game, actor, ship, view = {}) => {
   const friendlyActive = isActive(ship) && ship.faction === actor?.faction;
   const captain = game.reimagined && game.scanned?.[ship.id] && !isDrone(ship) ? ship.captain : null;
   const remaining = Math.max(0, (game.readyAt?.[actor?.id] ?? 0) - simTimeOf(game));
+  const traitLine = traitBadgeHtml(game, ship);
   const lines = [
     `${factionBadgeHtml(ship.faction)} ${escapeJournal(ship.className.toLowerCase())} · ${escapeJournal(ship.status)}`,
+    ...(traitLine ? [traitLine] : []),
     `<span id="menu-target-distance">${own ? 'your command ship' : `${distance(actor, ship).toFixed(1)} away`}</span> · shields ${ship.shields} · crew ${ship.crew} · reported stardate ${(simTimeOf(game) + 1).toFixed(1)}`,
     ...(game.realtime ? [`<span id="menu-command-cycle">${remaining > 0 ? `Shared command cycle: ${remaining.toFixed(1)} stardates remaining. Scans are free.` : 'Shared command cycle ready. Scans are free.'}</span>`] : []),
     ...(captain ? [`Captain ${escapeJournal(captain)}${isAce(ship) ? ` · an ace, ${ship.kills} kills` : ''}`] : []),
     ...(game.reimagined && isDrone(ship) ? [`Unmanned fighter drone of the ${escapeJournal(getShip(game, ship.droneOf)?.name ?? 'fleet')} · no crew, never boarded`] : []),
     ...(game.reimagined && isActive(ship) && ship.faction !== actor?.faction && !isNeutral(ship)
       ? [`Combat stance: ${escapeJournal(stanceOf(game, ship))}.`]
+      : []),
+    ...(game.reimagined && isSensorPingActive(game, ship)
+      ? ['<span class="ping-inline-badge">Active sensor ping</span> — bearing broadcast through cover.']
       : []),
     ...(game.reimagined && isNeutral(ship)
       ? ['An unarmed neutral merchant — it will run from warships, and a transporter party can seize it whole.']
@@ -784,9 +865,16 @@ const shipMenu = (game, actor, ship, view = {}) => {
   ];
   const commands = menuCommands(game, actor, ship)
     .map(([type, label]) => {
-      const result = targetExplanation(game, { type: type === 'tractor-direct' ? 'tractor' : type, targetId: ship.id, ...(type === 'transport' ? { amount: 1 } : {}) }, { arcPreview: false, compact: true });
+      const slingshot = type === 'tow-slingshot';
+      const engineType = type === 'tractor-direct' ? 'tractor' : slingshot ? 'tow-start' : type;
+      const result = targetExplanation(game, {
+        type: engineType,
+        targetId: ship.id,
+        ...(slingshot ? { slingshot: true } : {}),
+        ...(engineType === 'transport' ? { amount: 1 } : {}),
+      }, { arcPreview: false, compact: true });
       const id = `menu-${type}-reason`;
-      return `<div class="command-control" data-console-key="menu-${type}"><button data-ship-command="${type}" data-ship-target="${escapeJournal(ship.id)}" aria-describedby="${id}"${!result.available ? ' disabled' : ''}>${escapeJournal(label)}</button><span id="${id}" class="action-explanation">${escapeJournal(result.text)}</span></div>`;
+      return `<div class="command-control" data-console-key="menu-${type}"><button data-ship-command="${slingshot ? 'tow-start' : type}"${slingshot ? ' data-ship-slingshot="true"' : ''} data-ship-target="${escapeJournal(ship.id)}" aria-describedby="${id}"${!result.available ? ' disabled' : ''}>${escapeJournal(label)}</button><span id="${id}" class="action-explanation">${escapeJournal(result.text)}</span></div>`;
     })
     .join('');
   let orders = '';
@@ -810,20 +898,22 @@ const shipMenu = (game, actor, ship, view = {}) => {
       : '';
     orders = `<p class="menu-sub">${orderLines.map(escapeJournal).join(' ')}</p><div class="order-grid">${buttons}</div>${refitGrid}`;
   }
+  const droneBlock = droneWingBar(game, ship, view, { inMenu: true });
   let stanceBlock = '';
   const canStance = game.reimagined && game.phase === 'player' && isActive(ship) && ship.faction === actor?.faction;
   if (canStance) {
     const current = stanceOf(game, ship);
     const stanceButtons = STANCES
-      .map((stance) => `<button data-ship-stance="${stance}" data-stance-ship="${escapeJournal(ship.id)}"${current === stance ? ' class="current"' : ''}${disabled}>${cap(stance)}</button>`)
+      .map((stance) => `<button data-ship-stance="${stance}" data-stance-ship="${escapeJournal(ship.id)}" title="${escapeJournal(STANCE_TIPS[stance] ?? stance)}"${current === stance ? ' class="current"' : ''}${disabled}>${cap(stance)}</button>`)
       .join('');
-    stanceBlock = `<p class="menu-sub">Combat stance — firing is accurate but exposed; evasive is hard to hit but wild:</p><div class="order-grid stance-grid">${stanceButtons}</div>`;
+    stanceBlock = `<p class="menu-sub">Combat stance — firing sharpens aim; evasive dodges; silent halves signature (weapons offline):</p><div class="order-grid stance-grid">${stanceButtons}</div>`;
   }
   let helmBlock = '';
   if (canStance && hasArcs(game, ship)) {
     const heading = Math.round(facingOf(game, ship));
     const focus = arcFocusOf(game, ship);
     const turnLeft = turnBudgetRemaining(game, ship);
+    const rate = turnRateOf(game, ship);
     const turnLocked = disabled || turnLeft === 0 ? ' disabled' : '';
     const turnButtons = [['-45', '↺ 45°'], ['45', '↻ 45°']]
       .map(([delta, label]) => `<button data-ship-facing="${delta}" data-facing-ship="${escapeJournal(ship.id)}"${turnLocked}>${label}</button>`)
@@ -831,15 +921,15 @@ const shipMenu = (game, actor, ship, view = {}) => {
     const focusButtons = [[null, 'Auto'], ...ARCS.map((arc) => [arc, ARC_LABELS[arc]])]
       .map(([arc, label]) => `<button data-ship-arc-focus="${arc ?? ''}" data-arc-focus-ship="${escapeJournal(ship.id)}"${focus === arc ? ' class="current"' : ''}${disabled}>${label}</button>`)
       .join('');
-    helmBlock = `<p class="menu-sub">Helm — heading ${heading}° · Turn arc left: ${turnLeft}° (${MANEUVER.turnRate}°/stardate budget):</p><div class="order-grid stance-grid">${turnButtons}</div>`
-      + `<p class="menu-sub">Shield focus — recovery refills this arc first:</p><div class="order-grid stance-grid">${focusButtons}</div>`;
+    helmBlock = `<p class="menu-sub">Helm — heading ${heading}° · Turn arc left: ${turnLeft}° (${rate}°/stardate budget):</p><div class="order-grid helm-grid">${turnButtons}</div>`
+      + `<p class="menu-sub">Shield focus — recovery refills this arc first:</p><div class="order-grid arc-grid">${focusButtons}</div>`;
   }
-  const note = commands || orders
+  const note = commands || orders || droneBlock
     ? ''
     : `<p class="menu-sub">${own ? 'Your command ship — open another hull to act on it.' : 'Nothing can reach this hull.'}</p>`;
   const actionsContent = friendlyActive && canOrder
-    ? `${orders}${commands ? `<div class="menu-grid">${commands}</div>` : ''}${stanceBlock}${helmBlock}${note}`
-    : `${commands ? `<div class="menu-grid">${commands}</div>` : ''}${orders}${stanceBlock}${helmBlock}${note}`;
+    ? `${orders}${droneBlock}${commands ? `<div class="menu-grid friendly-menu-grid">${commands}</div>` : ''}${stanceBlock}${helmBlock}${note}`
+    : `${commands ? `<div class="menu-grid">${commands}</div>` : ''}${orders}${droneBlock}${stanceBlock}${helmBlock}${note}`;
   const defaultTab = own && !game.reimagined ? 'interior' : 'actions';
   const activeTab = view.shipMenuTab === 'interior' || view.shipMenuTab === 'actions' ? view.shipMenuTab : defaultTab;
   const tabs = `<div class="menu-tabs" role="tablist" aria-label="Ship inspector" data-console-key="menu-tabs">`
@@ -856,7 +946,7 @@ const shipMenu = (game, actor, ship, view = {}) => {
  * map edge and clamping so it never leaves the map or covers its own ship. The
  * tail keeps pointing at the hull's row once the box has been clamped.
  */
-const placeBesideHull = (node, map, ship, win, width = '16rem') => {
+const placeBesideHull = (node, map, ship, win, width = '18.5rem') => {
   const rect = map?.getBoundingClientRect?.();
   if (!rect?.width || !rect?.height) return;
   node.style.maxHeight = `${Math.max(100, rect.height - 8)}px`;
@@ -930,10 +1020,12 @@ const sensorCardHtml = (game, actor, ship, contact) => {
   const hostile = ship.faction !== actor.faction;
   // The map already rings a hull that can shoot you; the card says so in words.
   const threatens = !wreck && isActive(ship) && hostile && !isNeutral(ship)
-    && ((contact.distance <= RANGES.phasers && systemUnits(ship, 'phasers') > 0)
+    && ((contact.distance <= weaponRange(game, ship, 'phasers') && systemUnits(ship, 'phasers') > 0)
       || (contact.distance <= RANGES.photons && systemUnits(ship, 'photons') > 0));
+  const traitLine = !wreck ? traitBadgeHtml(game, ship) : '';
   const lines = [
     `${factionBadgeHtml(ship.faction)} ${ship.className.toLowerCase()} · ${wreck ? 'destroyed hulk' : ship.status}`,
+    ...(traitLine ? [traitLine] : []),
     `Range ${contact.distance.toFixed(1)} of ${Number(contact.range.toFixed(1))} scanner reach`,
     ...(wreck ? [] : [
       `Shields ${ship.shields}${arcs ? ` · arcs ${arcs}` : ''}${heading === null ? '' : ` · heading ${heading}°`}`,
@@ -949,6 +1041,7 @@ const sensorCardHtml = (game, actor, ship, contact) => {
     ...(captain ? [`Captain ${escapeJournal(captain)}${isAce(ship) ? ` · an ace, ${ship.kills} kills` : ''}`] : []),
     ...(isDrone(ship) ? [`Unmanned fighter drone of the ${escapeJournal(getShip(game, ship.droneOf)?.name ?? 'fleet')}`] : []),
     ...(game.reimagined && !wreck && isActive(ship) && hostile && !isNeutral(ship) ? [`Combat stance: ${stanceOf(game, ship)}`] : []),
+    ...(game.reimagined && !wreck && isSensorPingActive(game, ship) ? ['<span class="ping-inline-badge">Active sensor ping</span> — bearing exposed'] : []),
     ...(threatens ? ['<b class="card-threat">This hull can reach you now.</b>'] : []),
     ...(isNeutral(ship) ? ['An unarmed neutral merchant — it will run from warships.'] : []),
     ...(ship.encounter?.type === 'distress' && isActive(ship) && systemUnits(ship, 'engines') === 0
@@ -1165,6 +1258,9 @@ const powerBar = (game, actor, view) => {
   const budget = reactorOutput(actor, game);
   const allocation = powerAllocation(game, actor);
   const spent = POWER_SINKS.reduce((sum, sink) => sum + (allocation[sink] ?? 0), 0);
+  const surplus = Math.max(0, budget - spent);
+  const heldRelays = heldRelaysOf(game, actor.faction).length;
+  const canAutoSurplus = autoDistributeFleetSurplus(game, actor.faction) !== game;
   const locked = game.phase !== 'player' || view.battlePaused ? ' disabled' : '';
   const rows = POWER_SINKS.map((sink) => {
     const value = allocation[sink] ?? 0;
@@ -1177,29 +1273,31 @@ const powerBar = (game, actor, view) => {
       + `<span class="power-eff">${eff.toFixed(2)}&times;</span>`
       + `</div>`;
   }).join('');
+  const relayTag = heldRelays > 0 ? ` (+${heldRelays * TERRAIN.relayPowerBonus} relay)` : '';
   return `<div class="power-bar">`
-    + `<div class="power-head"><span>Reactor power</span><span>${spent} / ${budget}</span></div>`
+    + `<div class="power-head"><span>Reactor power</span><span>${spent} / ${budget}${relayTag}</span></div>`
     + rows
+    + `<button type="button" class="secondary tiny power-surplus-btn" data-power-surplus="fleet" title="Auto-distribute unspent reactor and relay surplus across priority sinks for the flagship and configured hulls"${!canAutoSurplus || locked ? ' disabled' : ''}>Auto-distribute relay surplus${surplus > 0 ? ` (+${surplus})` : ''}</button>`
     + `</div>`;
 };
 
 /**
- * The combat-stance selector, Reimagined only (round 21): three buttons — standard,
- * firing, evasive — with the current one lit. Setting a stance is a free action, so
- * like the power bar it stays live during the player's turn and greys out while a
- * round resolves or the war is spectated. This sets the command ship's stance; other
- * Federation hulls take theirs from their own menus.
+ * The combat-stance selector, Reimagined only (round 21 + Stream 4 silent running):
+ * four buttons — standard, firing, evasive, silent — with the current one lit.
+ * Setting a stance is a free action, so like the power bar it stays live during
+ * the player's turn and greys out while a round resolves or the war is spectated.
  */
 const stanceBar = (game, actor, view) => {
   if (!game.reimagined || !actor || game.outcome || isSpectator(game) || view.playbackLocked) return '';
   const current = stanceOf(game, actor);
   const locked = game.phase !== 'player' || view.battlePaused ? ' disabled' : '';
   const buttons = STANCES
-    .map((stance) => `<button class="stance-btn ${stance}" data-stance="${stance}"${current === stance ? ' aria-pressed="true"' : ''}${locked}>${cap(stance)}</button>`)
+    .map((stance) => `<button class="stance-btn ${stance}" data-stance="${stance}"${current === stance ? ' aria-pressed="true"' : ''} title="${escapeJournal(STANCE_TIPS[stance] ?? stance)}"${locked}>${cap(stance)}</button>`)
     .join('');
   return `<div class="stance-bar">`
     + `<div class="power-head"><span>Combat stance</span><span class="stance-now ${current}">${current}</span></div>`
     + `<div class="stance-grid">${buttons}</div>`
+    + `<p class="menu-sub stance-hint">Silent halves signature; weapons offline &amp; ½ shield regen.</p>`
     + `</div>`;
 };
 
@@ -1216,6 +1314,7 @@ const helmBar = (game, actor, view) => {
   const heading = Math.round(facingOf(game, actor));
   const focus = arcFocusOf(game, actor);
   const turnLeft = turnBudgetRemaining(game, actor);
+  const rate = turnRateOf(game, actor);
   const turnLocked = locked || turnLeft === 0 ? ' disabled' : '';
   const turnButtons = [['-45', '↺ 45°'], ['45', '↻ 45°']]
     .map(([delta, label]) => `<button class="stance-btn" data-facing-turn="${delta}"${turnLocked}>${label}</button>`)
@@ -1225,7 +1324,7 @@ const helmBar = (game, actor, view) => {
     .join('');
   return `<div class="stance-bar helm-bar">`
     + `<div class="power-head"><span>Helm</span><span class="heading-now">heading ${heading}°</span></div>`
-    + `<p class="menu-sub">Turn arc left: ${turnLeft}° (${MANEUVER.turnRate}°/stardate budget)</p>`
+    + `<p class="menu-sub">Turn arc left: ${turnLeft}° (${rate}°/stardate budget)</p>`
     + `<div class="stance-grid helm-grid">${turnButtons}</div>`
     + `<div class="power-head"><span>Shield focus</span><span class="heading-now">${focus ? ARC_LABELS[focus] : 'auto (weakest)'}</span></div>`
     + `<div class="stance-grid arc-grid">${focusButtons}</div>`
@@ -1279,6 +1378,7 @@ const renderMapLegend = (game, shipArt) => {
       legendEntry('drone-glyph', 'fighter drone', spritesOn ? legendImg('assets/sprites/federation/drone.png') : 'D'),
       legendEntry('stance-firing', 'firing stance'),
       legendEntry('stance-evasive', 'evasive stance'),
+      legendEntry('stance-silent', 'silent running'),
       legendEntry('heading-glyph', spritesOn ? 'heading (hull faces its bow)' : 'heading (bow)', spritesOn ? '➤' : '▲'),
       legendEntry('neutral-glyph', 'neutral merchant', spritesOn ? legendImg('assets/sprites/neutral/merchant.png') : 'M'),
       legendEntry('pip-distress', 'distress call'),
@@ -1405,13 +1505,13 @@ export const renderGame = (game, view = {}) => {
     for (const ship of game.ships) {
       if (ship.status !== 'active' || ship.faction === actor.faction) continue;
       const range = distance(ship, actor);
-      if ((range <= RANGES.phasers && ship.systems.phasers > 0) || (range <= RANGES.photons && ship.systems.photons > 0)) threats.add(ship.id);
+      if ((range <= weaponRange(game, ship, 'phasers') && ship.systems.phasers > 0) || (range <= RANGES.photons && ship.systems.photons > 0)) threats.add(ship.id);
     }
   }
 
   const rings = [];
   if (actorActive) {
-    if (actor.systems.phasers > 0) rings.push({ r: RANGES.phasers, kind: 'phasers', x: actor.x, y: actor.y });
+    if (actor.systems.phasers > 0) rings.push({ r: weaponRange(game, actor, 'phasers'), kind: 'phasers', x: actor.x, y: actor.y });
     if (actor.systems.photons > 0) rings.push({ r: RANGES.photons, kind: 'photons', x: actor.x, y: actor.y });
     const engineReach = movementCapacity(game, actor);
     if (engineReach > 0) rings.push({ r: engineReach, kind: 'engines', x: actor.x, y: actor.y });
@@ -1563,11 +1663,14 @@ export const renderGame = (game, view = {}) => {
     const held = isTractorHeld(game, ship);
     const heldClass = held ? ' held' : '';
     const heldNote = held ? ' — held by a tractor beam' : '';
+    const pinging = game.reimagined && isSensorPingActive(game, ship);
+    const pingClass = pinging ? ' ping-active' : '';
+    const pingNote = pinging ? ' — active sensor ping' : '';
     const selected = ship.id === view.contextShipId;
     const command = ship.id === game.playerShipId;
     const hullSlug = hullClassSlug(ship.className);
     const statusMark = ['vacant', 'surrendered'].includes(ship.status) ? `<span class="ship-state" aria-hidden="true">${ship.status === 'vacant' ? 'V' : 'S'}</span>` : '';
-    return `<button class="ship ${ship.faction} ${ship.status}${threat}${duty ? ' has-order' : ''}${ace}${prize}${drone}${stanceClass}${distressClass}${heldClass}${wearClass}${useSprite ? ' has-sprite' : ''}${selected ? ' selected' : ''}${command ? ' command-ship' : ''}${compact.has(ship.id) ? ' compact-contact' : ''}" style="--x:${pct(ship.x)};--y:${pct(ship.y)}${stackStyle(ship)}${rotStyle}" data-ship-id="${ship.id}"${cardReplacesTip(ship) ? '' : ` title="${escapeJournal(ship.name)}: ${ship.status} · ${factionText(ship.faction)}${droneNote}${captain ? ` — Captain ${escapeJournal(captain)}` : ''}${duty ? ` — ${escapeJournal(duty)}` : ''}${ship.prize ? ' — prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}"`} aria-label="${escapeJournal(ship.name)}, ${escapeJournal(ship.faction)}, ${ship.status}${isDrone(ship) ? ', unmanned drone' : ''}${selected ? ', selected' : ''}${command ? ', command ship' : ''}${captain ? `, Captain ${escapeJournal(captain)}` : ''}${duty ? `, orders ${escapeJournal(duty)}` : ''}${ship.prize ? ', prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}" data-base-x="${ship.x}" data-base-y="${ship.y}" data-hull-class="${hullSlug}"${view.battlePaused || view.playbackLocked ? ' disabled' : ''}>${headingHtml}${spriteSrc ? `<img class="sprite" src="${spriteSrc}" alt="" aria-hidden="true" draggable="false">` : `<span class="glyph">${escapeJournal(glyph)}</span>`}${scarHtml}${game.reimagined && useSprite ? `<span class="contact-glyph" aria-hidden="true">${escapeJournal(glyph)}</span>` : ''}<span class="stack-tether" aria-hidden="true"></span>${factionBadgeHtml(ship.faction, { label: false })}${statusMark}${game.reimagined && threat ? '<span class="contact-threat" aria-hidden="true"></span>' : ''}${ship.prize ? '<span class="prize-pip" aria-hidden="true"></span>' : ''}${distress ? '<span class="distress-pip" aria-hidden="true"></span>' : ''}${held ? '<span class="tractor-pip" aria-hidden="true"></span>' : ''}</button>`;
+    return `<button class="ship ${ship.faction} ${ship.status}${threat}${duty ? ' has-order' : ''}${ace}${prize}${drone}${stanceClass}${distressClass}${heldClass}${pingClass}${wearClass}${useSprite ? ' has-sprite' : ''}${selected ? ' selected' : ''}${command ? ' command-ship' : ''}${compact.has(ship.id) ? ' compact-contact' : ''}" style="--x:${pct(ship.x)};--y:${pct(ship.y)}${stackStyle(ship)}${rotStyle}" data-ship-id="${ship.id}"${cardReplacesTip(ship) ? '' : ` title="${escapeJournal(ship.name)}: ${ship.status} · ${factionText(ship.faction)}${droneNote}${captain ? ` — Captain ${escapeJournal(captain)}` : ''}${duty ? ` — ${escapeJournal(duty)}` : ''}${ship.prize ? ' — prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}${pingNote}"`} aria-label="${escapeJournal(ship.name)}, ${escapeJournal(ship.faction)}, ${ship.status}${isDrone(ship) ? ', unmanned drone' : ''}${selected ? ', selected' : ''}${command ? ', command ship' : ''}${captain ? `, Captain ${escapeJournal(captain)}` : ''}${duty ? `, orders ${escapeJournal(duty)}` : ''}${ship.prize ? ', prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}${pingNote}" data-base-x="${ship.x}" data-base-y="${ship.y}" data-hull-class="${hullSlug}"${view.battlePaused || view.playbackLocked ? ' disabled' : ''}>${headingHtml}${spriteSrc ? `<img class="sprite" src="${spriteSrc}" alt="" aria-hidden="true" draggable="false">` : `<span class="glyph">${escapeJournal(glyph)}</span>`}${scarHtml}${game.reimagined && useSprite ? `<span class="contact-glyph" aria-hidden="true">${escapeJournal(glyph)}</span>` : ''}<span class="stack-tether" aria-hidden="true"></span>${factionBadgeHtml(ship.faction, { label: false })}${statusMark}${game.reimagined && threat ? '<span class="contact-threat" aria-hidden="true"></span>' : ''}${ship.prize ? '<span class="prize-pip" aria-hidden="true"></span>' : ''}${distress ? '<span class="distress-pip" aria-hidden="true"></span>' : ''}${held ? '<span class="tractor-pip" aria-hidden="true"></span>' : ''}</button>`;
   }).join('');
   // Tractor lock lines (Matt's call, 2026-09-25): the beam is physical. A held
   // hull you can see draws its lock back to the source even when a nebula hides
@@ -1676,11 +1779,26 @@ export const renderGame = (game, view = {}) => {
   };
   const gridOf = (list) => `<div class="command-grid">${list.map(button).join('')}</div>`;
   const releaseReady = actionAvailability(game, { type: 'tow-release' }).available && !view.battlePaused && !view.playbackLocked;
-  const towStatus = towPair ? `<div class="maintained-tow-status" data-console-key="tow-status"><div class="tow-status-heading"><b>Towing ${escapeJournal(towPair.target.name)}</b><button data-command="tow-release"${releaseReady ? '' : ' disabled'}>Release tow</button></div>
-    <p>Speed ${Number(movementCapacity(game, actor).toFixed(1))} units/stardate · separation ${Number(distance(towPair.tug, towPair.target).toFixed(1))}. Move normally to carry both ships. ${isOperation(game) ? 'Enter the beacon with either ship to evacuate together. Keep the tow attached.' : 'Release for dockyard repairs.'}</p>
+  const towStatus = towPair ? `<div class="maintained-tow-status" data-console-key="tow-status"><div class="tow-status-heading"><b>${towPair.link?.slingshot ? 'Slingshot towing' : 'Towing'} ${escapeJournal(towPair.target.name)}</b><button data-command="tow-release"${releaseReady ? '' : ' disabled'}>Release tow</button></div>
+    <p>Speed ${Number(movementCapacity(game, actor).toFixed(1))} units/stardate · separation ${Number(distance(towPair.tug, towPair.target).toFixed(1))}. ${towPair.link?.slingshot ? 'Operational engines combine with tractor pull to sling both hulls together.' : 'Move normally to carry both ships.'} ${isOperation(game) ? 'Enter the beacon with either ship to evacuate together. Keep the tow attached.' : 'Release for dockyard repairs.'}</p>
     <p id="tow-move-preview" class="dialog-note">Hover over the map or use Engines to preview both destinations.</p>
     ${game.towNotice ? `<p>${escapeJournal(game.towNotice)}</p>` : ''}</div>`
     : game.reimagined && game.towNotice ? `<p class="maintained-tow-status" data-console-key="tow-status">${escapeJournal(game.towNotice)}</p>` : '';
+  const pingAvail = game.reimagined ? actionAvailability(game, { type: 'sensor-ping' }) : null;
+  const pingActive = game.reimagined && isSensorPingActive(game, actor);
+  const pingDisabled = !pingAvail?.available || game.phase !== 'player' || Boolean(game.outcome) || isSpectator(game) || Boolean(view.battlePaused) || Boolean(view.playbackLocked);
+  const pingReason = !pingActive && pingAvail && !pingAvail.available && !view.battlePaused && !isSpectator(game) && !view.playbackLocked && !game.outcome ? pingAvail.reason : '';
+  const reimaginedQuickBar = game.reimagined && !view.replayMode
+    ? `<div class="fleet-drawer-launch" data-console-key="fleet-drawer-launch">
+        <div class="reimagined-quick-grid">
+          <button type="button" class="secondary fleet-drawer-trigger" data-fleet-drawer-toggle aria-expanded="${Boolean(view.fleetDrawerOpen)}" aria-controls="fleet-drawer-panel">Fleet Command <kbd>F</kbd></button>
+          <button type="button" class="secondary sensor-ping-trigger${pingActive ? ' active' : ''}" data-command="sensor-ping" aria-describedby="command-sensor-ping-reason" title="Active sensor ping (V): 1.5× scanner/mapper reach and 2× nebula reveal for 1 stardate; broadcasts your bearing"${pingDisabled ? ' disabled' : ''}>${pingActive ? 'Ping active' : 'Sensor ping'} <kbd>V</kbd></button>
+        </div>
+        ${pingActive ? '<div class="sensor-ping-banner" role="status" data-console-key="sensor-ping-active"><span class="ping-pulse-dot" aria-hidden="true"></span><span><strong>Ping active</strong> · 1.5× sensors · 2× nebula reveal · bearing broadcast</span></div>' : ''}
+        <span id="command-sensor-ping-reason" class="action-explanation"${pingReason ? '' : ' hidden'}>${escapeJournal(pingReason)}</span>
+      </div>`
+    : '';
+  const consoleDroneWing = droneWingBar(game, actor, view);
   const maxShields = Math.max(1, shieldCapacity(actor) || actor.shields || 1);
   const maxCrew = Math.max(0, crewCapacity(actor));
   const shieldPct = Math.max(0, Math.min(100, Math.round((actor.shields / maxShields) * 100)));
@@ -1718,7 +1836,8 @@ export const renderGame = (game, view = {}) => {
       : ''}
     <div class="console-primary" data-console-key="primary" role="group" aria-label="Movement and weapons">${gridOf(availableCommands.filter(([type]) => primary.has(type)))}</div>
     <div class="console-secondary" data-console-key="secondary" role="region" aria-label="Additional command controls" tabindex="0">
-      ${game.reimagined && !view.replayMode ? `<div class="fleet-drawer-launch" data-console-key="fleet-drawer-launch"><button type="button" class="secondary fleet-drawer-trigger" data-fleet-drawer-toggle aria-expanded="${Boolean(view.fleetDrawerOpen)}" aria-controls="fleet-drawer-panel">Fleet Command <kbd>F</kbd></button></div>` : ''}
+      ${reimaginedQuickBar}
+      ${consoleDroneWing}
       ${towStatus}
       ${consoleSection('systems', 'Systems and commands', `<div class="system-grid">${Object.entries(actor.systems).map(([name, amount]) => `<span>${cap(name)} <b>${amount}</b></span>`).join('')}</div>${gridOf(availableCommands.filter(([type]) => !primary.has(type)))}`)}
       ${consoleSection('power', 'Reactor power', powerBar(game, actor, view))}

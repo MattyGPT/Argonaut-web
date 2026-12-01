@@ -520,7 +520,7 @@ test('current arc previews use mapper knowledge and do not treat an old scan as 
   const base = createGame({ seed: 'arc-preview', reimagined: true });
   const game = { ...withPair(base, 'fed-flagship', { x: 10, y: 10 }, 'axis-flagship', { x: 16, y: 10, facing: 180 }), terrain: [], scanned: { 'axis-flagship': true } };
   const action = { type: 'phasers', targetId: 'axis-flagship' };
-  assert.match(targetExplanation(game, action).text, /Current arc preview: Fore; reported shields 60 at stardate 1\.0.*Motion can change/);
+  assert.match(targetExplanation(game, action).text, /Current arc preview: Fore; reported shields 65 at stardate 1\.0.*Motion can change/);
   const hidden = withPair(game, 'fed-flagship', {}, 'axis-flagship', { x: 300, y: 300, facing: 90 });
   assert.equal(targetGeometryKnown(hidden, getShip(hidden, action.targetId)), false);
   const explanation = targetExplanation(hidden, action);
@@ -1293,7 +1293,7 @@ test('a Federation menu offers helm and shield focus; an enemy menu reads arcs a
   elements.clear();
   renderGame(enemy, { contextShipId: 'axis-flagship' });
   const enemyMenu = read('#ship-menu').innerHTML;
-  assert.match(enemyMenu, /Shield arcs: F 60 · S 50 · A 40 · P 50 · heading 0°/, 'arc intel is readable');
+  assert.match(enemyMenu, /Shield arcs: F 65 · S 50 · A 35 · P 50 · heading 0°/, 'arc intel is readable');
   assert.ok(!/data-ship-facing/.test(enemyMenu), 'you cannot turn an enemy hull');
   assert.ok(!/data-ship-arc-focus/.test(enemyMenu), 'you cannot focus an enemy hull');
 });
@@ -1830,4 +1830,74 @@ test('relay terrain nodes mount terrain-material art when textured and omit it i
   renderGame({ ...game, held: { [relay.id]: 'Federation' } }, { camera: cam, terrainArt: 'simple' });
   const fieldSimple = read('#map-field').innerHTML;
   assert.match(fieldSimple, /class="terrain relay Federation"[^>]*><\/div>/);
+});
+
+test('Reimagined console wires Stream 4 sensor ping, silent stance, auto-surplus, and drone wing modes while Classic omits all', () => {
+  elements.clear();
+  const base = createGame({ seed: 's4-console', reimagined: true });
+  renderGame(base);
+  const html = read('#console').innerHTML;
+  assert.match(html, /data-command="sensor-ping"/);
+  assert.match(html, /data-stance="silent"/);
+  assert.match(html, /data-power-surplus="fleet"/);
+  assert.doesNotMatch(html, /data-console-key="sensor-ping-active"/);
+
+  // Active sensor ping lights the pulsing bearing-broadcast banner.
+  const pinged = applyPlayerAction(base, { type: 'sensor-ping' }).game;
+  elements.clear();
+  renderGame(pinged);
+  const pingHtml = read('#console').innerHTML;
+  assert.match(pingHtml, /data-console-key="sensor-ping-active"/);
+  assert.match(pingHtml, /bearing broadcast/i);
+  assert.match(read('#map-field').innerHTML, /ping-active/);
+
+  // Carrier with launched drones renders Screen | Harass | Scout wing controls.
+  const carrier = base.ships.find((s) => s.faction === 'Federation' && s.className === 'Carrier');
+  assert.ok(carrier, 'Reimagined Federation roster includes a carrier');
+  const launched = applyPlayerAction({ ...base, playerShipId: carrier.id }, { type: 'launch' }).game;
+  elements.clear();
+  renderGame(launched);
+  const carrierConsole = read('#console').innerHTML;
+  assert.match(carrierConsole, /data-drone-mode="screen"/);
+  assert.match(carrierConsole, /data-drone-mode="harass"/);
+  assert.match(carrierConsole, /data-drone-mode="scout"/);
+
+  // Classic omits every Stream 4 control.
+  elements.clear();
+  renderGame(createGame({ seed: 's4-classic', reimagined: false }));
+  const classicHtml = read('#console').innerHTML;
+  assert.doesNotMatch(classicHtml, /data-command="sensor-ping"/);
+  assert.doesNotMatch(classicHtml, /data-stance="silent"/);
+  assert.doesNotMatch(classicHtml, /data-power-surplus/);
+  assert.doesNotMatch(classicHtml, /data-drone-mode/);
+});
+
+test('Reimagined ship menu and sensor card expose tractor slingshot, new standing orders, and builder-keyed faction trait pills', () => {
+  const base = withPair(createGame({ seed: 's4-menu-traits', reimagined: true }),
+    'fed-flagship', { x: 100, y: 100 }, 'fed-cruiser-1', { x: 112, y: 100 });
+  const game = {
+    ...base,
+    ships: base.ships.map((ship) => (ship.id === 'fed-cruiser-1'
+      ? { ...ship, originFaction: 'Axis', prize: { from: 'Axis', turn: 2, byFaction: 'Federation' } }
+      : ship)),
+  };
+
+  elements.clear();
+  renderGame(game, { contextShipId: 'fed-cruiser-1' });
+  const menu = read('#ship-menu').innerHTML;
+  assert.match(menu, /data-ship-command="tow-start" data-ship-slingshot="true"/, 'operational friendly hull offers Tractor slingshot');
+  assert.match(menu, /data-order="relay"/, 'offers Hold relay standing order');
+  assert.match(menu, /data-order="rally"/, 'offers Rally standing order');
+  assert.match(menu, /data-order="rescue"/, 'offers Rescue standing order');
+  assert.match(menu, /data-order="recover"/, 'offers Recover prize standing order');
+  assert.match(menu, /data-ship-stance="silent"/, 'offers Silent running stance');
+  assert.match(menu, /Overdrive Thrusters/, 'captured Axis prize displays builder trait');
+  assert.match(menu, /Captured Axis hull/, 'captured prize displays origin note');
+  assert.match(menu, /150°\/stardate budget/, 'helm budget honors builder turn rate');
+
+  elements.clear();
+  renderGame(game, { hoverShipId: 'fed-cruiser-1' });
+  const card = read('#sensor-card').innerHTML;
+  assert.match(card, /Overdrive Thrusters/, 'sensor card shows faction signature hardware pill');
+  assert.match(card, /Captured Axis hull/, 'sensor card notes captured origin faction');
 });

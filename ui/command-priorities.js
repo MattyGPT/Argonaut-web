@@ -10,11 +10,28 @@ export const commandVisible = (game, ship) => {
   return Boolean(isActive(actor) && ship && (ship.id === actor.id
     || distance(actor, ship) <= sensorRange(game, actor, 'mapper') && !nebulaHides(game, actor, ship)));
 };
-const labels = { hold: 'Hold position', focus: 'Concentrate with fleet', withdraw: 'Withdraw', rescue: 'Rescue Sentinel', recover: 'Recover prize', escort: 'Escort', screen: 'Screen', intercept: 'Intercept', board: 'Board', launch: 'Launch drones' };
+const labels = { hold: 'Hold position', focus: 'Concentrate with fleet', withdraw: 'Withdraw', rescue: 'Rescue', recover: 'Recover prize', relay: 'Hold relay', rally: 'Rally', escort: 'Escort', screen: 'Screen', intercept: 'Intercept', board: 'Board', launch: 'Launch drones' };
 export const commandOrderLabel = (game, order) => {
   if (!order) return isOperation(game) ? 'hold and defend (operation default)' : 'concentrate with the fleet';
   if (order.type === 'withdraw') return isOperation(game) ? 'Withdraw to extraction beacon' : 'Withdraw toward friendly dockyard or fleet';
-  if (['rescue', 'recover'].includes(order.type)) return labels[order.type];
+  if (order.type === 'rescue') {
+    if (isOperation(game)) return 'Rescue Sentinel';
+    const target = getShip(game, order.targetId);
+    return `Rescue${order.targetId ? ` — ${commandVisible(game, target) ? target.name : 'target outside current mapper view'}` : ''}`;
+  }
+  if (order.type === 'recover') {
+    if (isOperation(game)) return 'Recover prize';
+    const target = getShip(game, order.targetId);
+    return `Recover prize${order.targetId ? ` — ${commandVisible(game, target) ? target.name : 'target outside current mapper view'}` : ''}`;
+  }
+  if (order.type === 'relay') {
+    const relayId = order.relayId ?? order.targetId;
+    const relay = (game?.terrain ?? []).find((f) => f.type === 'relay' && f.id === relayId);
+    return relay ? `Hold relay ${relay.id} (${relay.x}, ${relay.y})` : `Hold relay${relayId ? ` ${relayId}` : ''}`;
+  }
+  if (order.type === 'rally') {
+    return Number.isFinite(order.x) && Number.isFinite(order.y) ? `Rally to ${order.x}, ${order.y}` : 'Rally to waypoint';
+  }
   const target = getShip(game, order.targetId);
   return `${labels[order.type] ?? 'Fleet order'}${order.targetId ? ` — ${commandVisible(game, target) ? target.name : 'target outside current mapper view'}` : ''}`;
 };
@@ -38,7 +55,7 @@ export const commandOrderStatus = (game, ship) => {
   else if (ship.id === game.playerShipId) { phase = 'Command ship'; reason = 'Standing orders apply when automatic conn or autopilot is directing this hull; manual commands remain yours.'; }
   else if (targetChanged) { phase = 'Review target'; reason = 'The visible target changed status or allegiance; review and replace this standing order.'; }
   else if (standing?.type === 'hold') { phase = 'Holding'; reason = 'Hold position remains active; the captain may still defend the ship.'; }
-  else if (standing && ['withdraw', 'escort', 'screen', 'intercept', 'board'].includes(standing.type)
+  else if (standing && ['withdraw', 'escort', 'screen', 'intercept', 'board', 'relay', 'rally', 'rescue', 'recover'].includes(standing.type)
     && (isTractorHeld(game, ship) || systemUnits(ship, 'engines') <= 0 || powerEffect(game, ship, 'engines') <= 0)) {
     phase = 'Movement limited'; reason = isTractorHeld(game, ship) ? 'Held by a tractor beam; movement is blocked. Other actions may still be possible.' : 'Working, powered engines are needed to move. Other actions may still be possible.';
   }
@@ -116,13 +133,14 @@ export const commandPriorities = (game) => {
 export const commandPrioritiesMarkup = (model) => {
   if (!model) return '';
   const notices = (items) => items.map((notice) => `<li data-console-key="priority-${notice.id}">${escape(notice.text)}</li>`).join('');
-  return `<div class="priority-head" data-console-key="priority-head"><p class="priority-objective"><strong>Objective</strong> ${escape(model.objective)}</p><button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="objective" title="Hide Objective bar (O)">Hide</button></div>
-    ${model.notices.length ? `<ul class="priority-notices">${notices(model.notices)}</ul>` : ''}
-    <details data-console-key="fleet-order-status"><summary>Fleet order status (${model.orders.length})${model.additional.length ? ` · ${model.additional.length} more ${model.additional.length === 1 ? 'notice' : 'notices'}` : ''}</summary>
+  return `<div class="priority-head" data-console-key="priority-head"><p class="priority-objective"><strong>Objective</strong> ${escape(model.objective)}</p></div>
+    <details class="priority-orders-disclosure" data-console-key="fleet-order-status"><summary>Fleet order status (${model.orders.length})${model.additional.length ? ` · ${model.additional.length} more ${model.additional.length === 1 ? 'notice' : 'notices'}` : ''}</summary>
       ${model.additional.length ? `<ul>${notices(model.additional)}</ul>` : ''}
       <p class="priority-note">Radio-delayed replacements leave the standing order in force until delivery. Progress reports show when they were recorded.</p>
       <ul class="priority-orders">${model.orders.map((order) => `<li data-console-key="order-${escape(order.id)}"><strong>${escape(order.name)} — ${escape(order.phase)}</strong>
         <span>Standing: ${escape(order.standing)}.</span>${order.pending ? `<span class="priority-pending">Pending replacement: ${escape(order.pending)}. ${escape(order.pendingExplanation)}</span>` : ''}
         <span>${escape(order.reason)}</span>${order.destination ? `<span>Destination: ${escape(order.destination)}.</span>` : ''}</li>`).join('') || '<li>No explicit fleet orders currently reported. Use Fleet orders or a friendly ship’s menu to assign one.</li>'}</ul>
-    </details>`;
+    </details>
+    <button class="secondary tiny panel-hide-btn priority-hide-btn" type="button" data-panel-toggle="objective" title="Hide Objective bar (O)">Hide</button>
+    ${model.notices.length ? `<ul class="priority-notices">${notices(model.notices)}</ul>` : ''}`;
 };

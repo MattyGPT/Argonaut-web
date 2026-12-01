@@ -12,8 +12,8 @@
  *   `radioIntegrity`, and `ionStormZone`.
  * - Inline `intercept` default target selection obeys mapper visibility & `!nebulaHides`.
  */
-import { ARCS, FACTIONS, TARGETED_ORDERS } from '../game/constants.js';
-import { orderTargets } from '../game/actions.js';
+import { ARCS, FACTIONS, FLEET_SIGNALS, FLEET_SIGNAL_IDS, TARGETED_ORDERS } from '../game/constants.js';
+import { actionAvailability, orderTargets } from '../game/actions.js';
 import { isOperation, operationVisible } from '../game/operations.js';
 import {
   alertLevel,
@@ -23,6 +23,8 @@ import {
   crewCapacity,
   describeOrder,
   distance,
+  droneModeOf,
+  dronesOf,
   getShip,
   hasArcs,
   inRadioContact,
@@ -31,6 +33,7 @@ import {
   isActive,
   isDrone,
   isImmovable,
+  isSensorPingActive,
   isSpectator,
   nebulaHides,
   orderFor,
@@ -53,17 +56,26 @@ export const DRAWER_ORDERS = Object.freeze([
   Object.freeze({ value: 'screen', engineType: 'screen', label: 'Screen' }),
   Object.freeze({ value: 'intercept', engineType: 'intercept', label: 'Intercept' }),
   Object.freeze({ value: 'withdraw', engineType: 'withdraw', label: 'Withdraw' }),
+  Object.freeze({ value: 'relay', engineType: 'relay', label: 'Hold relay' }),
+  Object.freeze({ value: 'rally', engineType: 'rally', label: 'Rally…' }),
+  Object.freeze({ value: 'rescue', engineType: 'rescue', label: 'Rescue' }),
+  Object.freeze({ value: 'recover', engineType: 'recover', label: 'Recover prize' }),
 ]);
 
 /**
- * Stance toggles present human-readable `Firing / Balanced / Evasive` while
- * emitting the authoritative engine stance tokens (`firing` / `standard` / `evasive`).
+ * Stance toggles present unified labels (`Firing / Standard / Evasive / Silent`)
+ * matching `#console` and `#ship-menu`, emitting authoritative engine tokens.
  */
 export const DRAWER_STANCES = Object.freeze([
-  Object.freeze({ value: 'firing', label: 'Firing', short: 'FIR' }),
-  Object.freeze({ value: 'standard', label: 'Balanced', short: 'BAL' }),
-  Object.freeze({ value: 'evasive', label: 'Evasive', short: 'EVA' }),
+  Object.freeze({ value: 'firing', label: 'Firing', short: 'FIR', title: 'Firing stance — improved aim, easier to hit' }),
+  Object.freeze({ value: 'standard', label: 'Standard', short: 'STD', title: 'Standard stance — neutral balance' }),
+  Object.freeze({ value: 'evasive', label: 'Evasive', short: 'EVA', title: 'Evasive stance — harder to hit, less accurate' }),
+  Object.freeze({ value: 'silent', label: 'Silent', short: 'SIL', title: 'Silent running — halved signature, weapons offline, halved shield regen' }),
 ]);
+
+export const FLEET_SIGNAL_LIST = Object.freeze(
+  FLEET_SIGNAL_IDS.map((id) => Object.freeze({ ...FLEET_SIGNALS[id] })),
+);
 
 export const SQUADRON_MACROS = Object.freeze([
   Object.freeze({
@@ -355,6 +367,7 @@ export const fleetDrawerModel = (game, view = {}) => {
       interactive: false,
       ships: [],
       macros: [],
+      signals: [],
       summary: { total: 0, active: 0, wounded: 0, inContact: 0, radioIntegrity: 0 },
     };
   }
@@ -434,6 +447,10 @@ export const fleetDrawerModel = (game, view = {}) => {
       kills,
       isAce: ace,
       veteran: ace || kills > 0 || scars.length > 0,
+      pingActive: isSensorPingActive(game, ship),
+      droneMode: (ship.className === 'Carrier' && dronesOf(game, ship.id).length > 0) || isDrone(ship)
+        ? droneModeOf(game, ship).mode
+        : null,
       ship,
     };
   });
@@ -451,6 +468,27 @@ export const fleetDrawerModel = (game, view = {}) => {
   const activeShips = ships.filter((s) => s.status === 'active');
   const woundedCount = activeShips.filter((s) => !s.isImmovable && s.shieldPercent < 40).length;
   const inContactCount = activeShips.filter((s) => s.radio.inContact).length;
+  const wingmenInContact = activeShips.filter((s) => !s.isFlagship && !s.isImmovable && !s.isDrone && s.radio.inContact).length;
+  const relayCount = (game.terrain ?? []).filter((feature) => feature.type === 'relay').length;
+  const signals = FLEET_SIGNAL_LIST.map((signal) => {
+    const avail = actionAvailability(game, { type: 'fleet-signal', signal: signal.id });
+    const missingRelays = signal.id === 'relay-surge' && relayCount === 0;
+    const noReceivers = wingmenInContact === 0;
+    const reason = !avail.available
+      ? avail.reason
+      : missingRelays
+        ? 'No relay nodes in this sector.'
+        : noReceivers
+          ? 'No Federation wingmen in radio contact.'
+          : '';
+    return {
+      ...signal,
+      inContactCount: wingmenInContact,
+      available: avail.available && !missingRelays && !noReceivers,
+      disabled: !interactive || !avail.available || missingRelays || noReceivers,
+      reason,
+    };
+  });
 
   return {
     available: true,
@@ -458,6 +496,7 @@ export const fleetDrawerModel = (game, view = {}) => {
     interactive,
     ships,
     macros,
+    signals,
     summary: {
       total: ships.length,
       active: activeShips.length,
@@ -493,6 +532,10 @@ export const renderFleetDrawer = (game, view = {}) => {
   if (!model.available) return '';
 
   const radioPct = Math.round(model.summary.radioIntegrity * 100);
+  const signalButtons = model.signals.map((signal) => {
+    const tip = signal.reason ? `${signal.summary} (${signal.reason})` : `${signal.summary} (${signal.inContactCount} in contact)`;
+    return `<button type="button" class="fleet-signal-btn" data-fleet-signal="${signal.id}" title="${escapeHtml(tip)}"${signal.disabled ? ' disabled' : ''}>${escapeHtml(signal.label)} <span class="fleet-macro-count">(${signal.inContactCount})</span></button>`;
+  }).join('');
   const macroButtons = model.macros.map((macro) => (
     `<button type="button" class="fleet-macro-btn" data-fleet-macro="${macro.id}" title="${escapeHtml(macro.description)}"${macro.disabled ? ' disabled' : ''}>${escapeHtml(macro.label)} <span class="fleet-macro-count">(${macro.count})</span></button>`
   )).join('');
@@ -515,6 +558,8 @@ export const renderFleetDrawer = (game, view = {}) => {
       entry.isPrize ? '<span class="fleet-badge badge-prize">Prize</span>' : '',
       entry.isAce ? `<span class="fleet-badge badge-ace" title="Ace captain — ${entry.kills} credited kills">&#9733; Ace</span>` : '',
       entry.scarred ? `<span class="fleet-badge badge-scarred" title="${escapeHtml(entry.scarSummary ?? 'Battle-scarred')}">Scarred</span>` : '',
+      entry.pingActive ? '<span class="fleet-badge badge-ping" title="Active sensor ping — bearing exposed">Ping active</span>' : '',
+      entry.droneMode ? `<span class="fleet-badge badge-drone-mode" title="Carrier drone wing mode">Wing: ${escapeHtml(entry.droneMode[0].toUpperCase() + entry.droneMode.slice(1))}</span>` : '',
       entry.status !== 'active' ? `<span class="fleet-badge badge-status">${escapeHtml(entry.status)}</span>` : '',
     ].filter(Boolean).join('');
 
@@ -530,7 +575,7 @@ export const renderFleetDrawer = (game, view = {}) => {
 
     const stanceControls = entry.status === 'active'
       ? `<div class="fleet-stance-group" role="group" aria-label="Combat stance for ${name}">${DRAWER_STANCES.map((s) => (
-        `<button type="button" class="fleet-stance-btn stance-${s.value}${entry.stance === s.value ? ' active' : ''}" data-fleet-stance="${s.value}" data-stance-ship="${id}" aria-pressed="${entry.stance === s.value ? 'true' : 'false'}" title="${escapeHtml(s.label)} stance"${entry.canOrder ? '' : ' disabled'}>${escapeHtml(s.label)}</button>`
+        `<button type="button" class="fleet-stance-btn stance-${s.value}${entry.stance === s.value ? ' active' : ''}" data-fleet-stance="${s.value}" data-stance-ship="${id}" aria-pressed="${entry.stance === s.value ? 'true' : 'false'}" title="${escapeHtml(s.title ?? `${s.label} stance`)}"${entry.canOrder ? '' : ' disabled'}>${escapeHtml(s.label)}</button>`
       )).join('')}</div>`
       : '';
 
@@ -559,6 +604,9 @@ export const renderFleetDrawer = (game, view = {}) => {
       <span class="fleet-drawer-title">Fleet Command</span>
       <span class="fleet-drawer-summary">${model.summary.active} active &middot; ${model.summary.wounded} wounded &middot; Radio ${radioPct}%</span>
     </div>
+    <div class="fleet-section-label">Fleet signals · radio-gated</div>
+    <div class="fleet-signal-bar" role="group" aria-label="Fleet signals">${signalButtons}</div>
+    <div class="fleet-section-label">Squadron macros</div>
     <div class="fleet-macro-bar" role="group" aria-label="Squadron macros">${macroButtons}</div>
     <ul class="fleet-drawer-list">${rows}</ul>
   </section>`;
@@ -597,6 +645,13 @@ export const bindFleetDrawer = (root, handlers = {}) => {
       const shipId = stanceBtn.dataset.stanceShip;
       const stance = stanceBtn.dataset.fleetStance;
       if (shipId && stance) state.handlers.onStance?.(shipId, stance);
+      return;
+    }
+
+    const signalBtn = target.closest?.('[data-fleet-signal]') ?? (target.dataset?.fleetSignal ? target : null);
+    if (signalBtn && !signalBtn.disabled) {
+      const signalId = signalBtn.dataset.fleetSignal;
+      if (signalId) state.handlers.onSignal?.(signalId);
       return;
     }
 
