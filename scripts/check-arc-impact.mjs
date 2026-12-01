@@ -55,31 +55,47 @@ try {
       const rect = document.querySelector(`.ship[data-ship-id="${id}"], .wreck[data-ship-id="${id}"]`)?.getBoundingClientRect();
       return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
     };
-    const measure = async (event) => {
+    const measure = async (event, waitMs = 60) => {
       map.querySelector('svg.fx-layer')?.remove();
       playEffects([event], map, own.id, win);
       // playEffects staggers non-terminal draws through setTimeout, so the flare
       // exists a beat later, not synchronously.
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      let projectile = null;
+      if (event.kind === 'photons' || event.kind === 'spread') {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const dot = map.querySelector(event.kind === 'photons' ? '.fx-photon' : '.fx-spread');
+        if (dot) {
+          const box = dot.getBoundingClientRect();
+          projectile = { tag: dot.tagName.toLowerCase(), width: box.width, height: box.height };
+        }
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
       const path = map.querySelector('.fx-arcflare');
       const ring = map.querySelector('.fx-impact');
+      const splash = map.querySelector('.fx-splash');
       const mid = (el) => {
         const box = el.getBoundingClientRect();
         return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
       };
-      if (!path) return { found: false, ring: ring ? mid(ring) : null };
+      if (!path) return { found: false, ring: ring ? mid(ring) : null, projectile, splash: Boolean(splash) };
       return {
         found: true,
         klass: path.getAttribute('class'),
         flare: mid(path),
         ring: ring ? mid(ring) : null,
+        projectile,
+        splash: Boolean(splash),
       };
     };
     const aimed = await measure({ kind: 'phasers', fromId: own.id, toId: foe.id, x1: own.x, y1: own.y, x2: near.x, y2: near.y, hit: true, arc: 'port' });
+    const photon = await measure({ kind: 'photons', fromId: own.id, toId: foe.id, x1: own.x, y1: own.y, x2: near.x, y2: near.y, hit: true, arc: 'port' }, 380);
+    const spread = await measure({ kind: 'spread', fromId: own.id, toId: foe.id, x1: own.x, y1: own.y, x2: near.x, y2: near.y, hit: true, arc: 'fore' }, 360);
     const unaimed = await measure({ kind: 'ion', fromId: own.id, toId: foe.id, x1: own.x, y1: own.y, x2: near.x, y2: near.y, hit: true });
     const missed = await measure({ kind: 'phasers', fromId: own.id, toId: foe.id, x1: own.x, y1: own.y, x2: near.x, y2: near.y, hit: false, arc: 'port' });
     return {
-      aimed, unaimed, missed,
+      aimed, photon, spread, unaimed, missed,
       shooter: centre(own.id),
       target: centre(foe.id),
       presentAfterRender: presentAtRender,
@@ -92,6 +108,15 @@ try {
 
   assert.equal(flare.aimed.found, true, 'an aimed hit that names an arc throws a flare');
   assert.match(flare.aimed.klass, /fx-arcflare fx-arcflare-phasers/, 'coloured for the weapon that landed');
+  assert.equal(flare.photon.found, true, 'an aimed photon hit throws a shield-arc flare');
+  assert.match(flare.photon.klass, /fx-arcflare fx-arcflare-photons/, 'photon flare uses .fx-arcflare-photons');
+  assert.equal(flare.photon.projectile?.tag, 'ellipse', 'photon renders as a screen-scaled ellipse');
+  assert.ok(flare.photon.projectile.width >= 5 && flare.photon.projectile.width <= 12
+    && Math.abs(flare.photon.projectile.width - flare.photon.projectile.height) <= 1.5,
+    `photon keeps a round screen-pixel diameter (${flare.photon.projectile.width.toFixed(1)}x${flare.photon.projectile.height.toFixed(1)}px)`);
+  assert.equal(flare.spread.found, true, 'an aimed spread primary hit throws a shield-arc flare');
+  assert.match(flare.spread.klass, /fx-arcflare fx-arcflare-spread/, 'spread flare uses .fx-arcflare-spread');
+  assert.equal(flare.spread.splash, true, 'spread primary hit still draws its splash ring');
   assert.equal(flare.unaimed.found, false, 'ion reaches the frame without favouring a side, so it flares none');
   assert.equal(flare.missed.found, false, 'and a miss struck nothing, so nothing flares');
   assert.equal(flare.lifetime, 0, 'the flare removes itself once its beat is over');
@@ -107,13 +132,15 @@ try {
   const distance = Math.hypot(offset.x, offset.y);
   assert.ok(distance > 8 && distance < 26,
     `and it sits at the plating's edge, ${distance.toFixed(1)}px out from the hull centre rather than dead centre`);
-  // The flare is a bow, so its bounding box centres beyond its own radius: expect
-  // it further out than the ring, on the same side, and say why in the bound.
-  const flareOffset = { x: flare.aimed.flare.x - flare.target.x, y: flare.aimed.flare.y - flare.target.y };
-  assert.ok(toward.x * flareOffset.x + toward.y * flareOffset.y > 0, 'the flare bows on the same quarter');
-  const flareDistance = Math.hypot(flareOffset.x, flareOffset.y);
-  assert.ok(flareDistance > distance && flareDistance < 46,
-    `the flare bows outside the plating (${flareDistance.toFixed(1)}px, beyond the ring's ${distance.toFixed(1)}px)`);
+  // The flare is centered on the hull at ~26px screen radius so it hugs the plating
+  // tightly on the struck quarter instead of floating out in empty space.
+  for (const [label, sample] of [['phasers', flare.aimed], ['photons', flare.photon], ['spread', flare.spread]]) {
+    const flareOffset = { x: sample.flare.x - flare.target.x, y: sample.flare.y - flare.target.y };
+    assert.ok(toward.x * flareOffset.x + toward.y * flareOffset.y > 0, `${label}: flare bows on the struck quarter`);
+    const flareDistance = Math.hypot(flareOffset.x, flareOffset.y);
+    assert.ok(flareDistance > distance && flareDistance < 34,
+      `${label}: flare hugs outside the plating (${flareDistance.toFixed(1)}px, beyond the ring's ${distance.toFixed(1)}px)`);
+  }
 
   // A destroyed hull lies in a debris field for the rest of the engagement, and
   // the field is part of the wreck element so it cannot outlive the war.
