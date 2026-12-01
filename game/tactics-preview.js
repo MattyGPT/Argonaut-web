@@ -17,7 +17,6 @@
 import {
   MANEUVER,
   MISS_CHANCE,
-  RANGES,
   REIMAGINED_WEAPON_DAMAGE_SCALE,
   SPREAD,
   STANCE,
@@ -29,18 +28,19 @@ import {
 import {
   arcCapacities,
   arcsOf,
+  asteroidCoverMissFor,
   distance,
   getShip,
   ionStormZone,
   isActive,
   powerEffect,
-  segmentCrossesFeature,
   stanceOf,
   struckArc,
   systemUnits,
   templateSystems,
   vendettaGrudge,
   volleyMissChance,
+  weaponRange,
 } from './state.js';
 import { actionAvailability } from './actions.js';
 import { snapshotKnowledge } from './battle-records.js';
@@ -109,7 +109,7 @@ const missBreakdown = (game, actor, target) => {
   const shooterStanceDelta = maneuvering && shooterStance === 'firing' ? 0 : (STANCE.selfMiss[shooterStance] ?? 0);
   const targetStanceDelta = STANCE.incomingMiss[targetStance] ?? 0;
   const stance = shooterStanceDelta + targetStanceDelta;
-  const asteroidCover = segmentCrossesFeature(game, actor, target, 'asteroids') ? TERRAIN.asteroidCoverMiss : 0;
+  const asteroidCover = asteroidCoverMissFor(game, actor, target);
   const ionRing = ionStormZone(game, actor) === 'ring' ? TERRAIN.ionStormRingMiss : 0;
   const compositeMove = maneuvering && shooterStance !== 'evasive' ? MANEUVER.compositeMiss : 0;
   const rawMiss = MISS_CHANCE + stance + asteroidCover + ionRing + compositeMove;
@@ -199,7 +199,7 @@ export const tacticsPreview = (game, { weapon, targetId = null, power = 100, foc
     ? actionAvailability(game, { type: validWeapon, ...(targetId ? { targetId } : {}) }, { targetKnown: visible })
     : { available: false, reasonCode: 'command-required', reason: 'Choose a valid weapon command.', requiresTarget: false };
 
-  const range = validWeapon ? (RANGES[validWeapon] ?? null) : null;
+  const range = validWeapon ? weaponRange(game, actor, validWeapon) : null;
   const reach = visible && actor && target ? distance(actor, target) : null;
   const inRange = Boolean(visible && reach !== null && range !== null && reach <= range);
 

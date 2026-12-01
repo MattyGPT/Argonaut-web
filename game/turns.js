@@ -1,4 +1,4 @@
-import { DOCKING, ENCOUNTERS, FACTIONS, GRID_SIZE, MANEUVER, POWER, PRIZE, RANGES, REALTIME, REIMAGINED_WEAPON_DAMAGE_SCALE, STALEMATE_ROUNDS, SURRENDER, TERRAIN } from './constants.js';
+import { DOCKING, ENCOUNTERS, FACTIONS, GRID_SIZE, MANEUVER, POWER, PRIZE, RANGES, REALTIME, REIMAGINED_WEAPON_DAMAGE_SCALE, SENSORS, STALEMATE_ROUNDS, SURRENDER, TERRAIN } from './constants.js';
 import { captureHull, canLaunchDrones, damageShip, detonate, fireEvent, flushShields, ionDamage, killLines, launchDrones, launchWarhead, resolveAsteroidStrike, resolveCollision, spreadSplash, spreadSplashAt, terminalEvent, tractorLock, weaponDamage } from './actions.js';
 import { chooseAiAction } from './ai.js';
 import { advanceSubtick, integrateStardate, positionsOf, simTimeOf, SUBTICK } from './realtime.js';
@@ -6,21 +6,27 @@ import { createRng } from './rng.js';
 import { scenarioOutcome } from './scenarios.js';
 import { isOperation, observeOperationActor, operationOutcome, operationVisible, recordOperationAssist, resolveOperationBoundary } from './operations.js';
 import { withFieldAction, withFieldSweep } from './field-diagnostics.js';
-import { establishMaintainedTow, maintainedTowMove, reconcileMaintainedTow } from './maintained-tow.js';
+import { endMaintainedTow, establishMaintainedTow, maintainedTowMove, reconcileMaintainedTow } from './maintained-tow.js';
 import { prepareRescuePower, recordRecoveryCapture, updateOperationOrderReports } from './operation-orders.js';
 import { activeTowCause, battleActionOf, beginBattleResolution, finishBattleResolution, emitBattleRecord, recordAceCrossing, snapshotKnowledge, snapshotShip, shipConsequences, withBattleAction, withBattleCause } from './battle-records.js';
 import {
   appendLog,
   applyHeading,
+  arcCapacities,
+  arcsOf,
   bearingDeg,
   cleanScars,
   crewCapacity,
   describeOrder,
   distance,
   dockedAt,
+  droneModeOf,
+  effectiveDetectionRange,
   facePoint,
+  factionTrait,
   getShip,
   grownArcs,
+  inRadioContact,
   isActive,
   isDrone,
   isImmovable,
@@ -30,19 +36,26 @@ import {
   isTractorHeld,
   maintainedTowPair,
   maintainedTowPairs,
+  nebulaHides,
+  normalizeDegrees,
   plotCourse,
   powerEffect,
+  reactorOutput,
   segmentCrossesFeature,
   sensorRange,
   shieldCapacity,
+  shortestAngleDelta,
   spawnEncounter,
+  stanceOf,
   struckArc,
   strongestFederation,
   systemUnits,
   templateSystems,
+  turnRateOf,
   turnToward,
   vendettaGrudge,
   volleyMissChance,
+  weaponRange,
 } from './state.js';
 
 const replaceShip = (game, replacement) => ({ ...game, ships: game.ships.map((ship) => ship.id === replacement.id ? replacement : ship) });
@@ -190,14 +203,37 @@ const faceThreat = (game, actor, action) => {
   let threat = action.targetId ? getShip(game, action.targetId) : null;
   if (!threat || !isActive(threat) || threat.faction === actor.faction) {
     threat = game.ships
-      .filter((other) => isActive(other) && other.faction !== actor.faction && (!isOperation(game) || operationVisible(game, actor, other)))
+      .filter((other) => isActive(other) && other.faction !== actor.faction && !isNeutral(other) && (!isOperation(game) || operationVisible(game, actor, other)))
       .sort((a, b) => distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id))[0] ?? null;
   }
   if (!threat || (threat.x === actor.x && threat.y === actor.y)) return actor;
-  // Slice 3: the bow TRACKS the threat at the turn rate instead of snapping
-  // onto it — a hull that has not moved this stardate still earns its facing,
-  // but a flank takes stardates to bring to bear.
-  const facing = turnToward(actor.facing, bearingDeg(actor, threat), MANEUVER.turnRate);
+  const threatBearing = bearingDeg(actor, threat);
+  let desired = threatBearing;
+  // Shield Angling (Stream 4): when a stationary AI hull's fore arc is below
+  // 15% and a flank arc holds >40%, rotate the healthy flank toward incoming fire.
+  const arcs = arcsOf(game, actor);
+  if (arcs) {
+    const caps = arcCapacities(actor);
+    const foreRatio = caps.fore > 0 ? arcs.fore / caps.fore : 1;
+    if (foreRatio < 0.15) {
+      const starboardRatio = caps.starboard > 0 ? arcs.starboard / caps.starboard : 0;
+      const portRatio = caps.port > 0 ? arcs.port / caps.port : 0;
+      if (Math.max(starboardRatio, portRatio) > 0.4) {
+        const starboardHeading = normalizeDegrees(threatBearing - 90);
+        const portHeading = normalizeDegrees(threatBearing + 90);
+        if (starboardRatio > portRatio) {
+          desired = starboardHeading;
+        } else if (portRatio > starboardRatio) {
+          desired = portHeading;
+        } else {
+          desired = Math.abs(shortestAngleDelta(actor.facing, starboardHeading)) <= Math.abs(shortestAngleDelta(actor.facing, portHeading))
+            ? starboardHeading
+            : portHeading;
+        }
+      }
+    }
+  }
+  const facing = turnToward(actor.facing, desired, turnRateOf(game, actor));
   return actor.facing === facing ? actor : { ...actor, facing };
 };
 
@@ -232,7 +268,24 @@ const resolveAiAction = (game, shipId, plotDest = false) => {
     }
     let next = result.game;
     const moved = getShip(next, shipId);
-    if (plotDest || result.type !== 'move' || !isActive(moved)) return result;
+    // Stream 4: Federation drones tasked to `'scout'` automatically scan active
+    // enemies they spot inside scanner reach while in radio contact with the player.
+    if (next.reimagined && isActive(moved) && isDrone(moved) && moved.faction === FACTIONS.FEDERATION
+      && droneModeOf(next, moved).mode === 'scout') {
+      const player = getShip(next, next.playerShipId);
+      if (isActive(player) && inRadioContact(next, player, moved)) {
+        let scanned = null;
+        for (const enemy of next.ships) {
+          if (!isActive(enemy) || enemy.faction === moved.faction || next.scanned?.[enemy.id]) continue;
+          if (distance(moved, enemy) <= effectiveDetectionRange(next, moved, 'scanner', enemy) && !nebulaHides(next, moved, enemy)) {
+            scanned ??= { ...(next.scanned ?? {}) };
+            scanned[enemy.id] = true;
+          }
+        }
+        if (scanned) next = { ...next, scanned };
+      }
+    }
+    if (plotDest || result.type !== 'move' || !isActive(moved)) return next === result.game ? result : { ...result, game: next };
     if (pair) {
       const messages = [...result.messages], events = [...(result.events ?? [])];
       for (const id of [shipId, pair.target.id]) {
@@ -280,6 +333,10 @@ const executeAiAction = (startGame, shipId, action, plotDest = false) => {
     const target = getShip(game, action.targetId);
     const connection = establishMaintainedTow(game, actor, target, { delegated: true });
     return { game: connection.game, messages: [connection.error ?? `${actor.name} establishes a maintained rescue tow on ${target.name}.`], type: connection.error ? 'pass' : 'tow-start' };
+  }
+  if (action.type === 'tow-release') {
+    const released = endMaintainedTow(game, `${actor.name} releases its rescue tow at the dockyard.`, shipId);
+    return { game: released, messages: [`${actor.name} releases its rescue tow.`], type: 'tow-release' };
   }
   if (action.type === 'shields') {
     const flushed = flushShields(actor, game);
@@ -334,7 +391,8 @@ const executeAiAction = (startGame, shipId, action, plotDest = false) => {
     const hit = damageShip(target, amount, rng, { cause: action.type, ...(arc ? { arc } : {}) });
     const kill = before === 'active' && hit.status !== 'active' ? 1 : 0;
     const shooter = { ...actor, shotsFired: actor.shotsFired + 1, kills: actor.kills + kill };
-    const victim = { ...hit, shotsTaken: hit.shotsTaken + 1 };
+    const harassed = game.reimagined && isDrone(actor) && droneModeOf(game, actor).mode === 'harass' && isActive(hit);
+    const victim = { ...hit, shotsTaken: hit.shotsTaken + 1, ...(harassed ? { harassedTurn: game.turn } : {}) };
     const updated = advanceRandom({
       ...game,
       ships: game.ships.map((ship) => {
@@ -443,10 +501,15 @@ const executeAiAction = (startGame, shipId, action, plotDest = false) => {
   }
   if (action.type === 'tractor') {
     const target = getShip(game, action.targetId);
-    if (!isActive(target) || isImmovable(target) || distance(actor, target) > RANGES.tractor) {
+    const tRange = weaponRange(game, actor, 'tractor');
+    if (!isActive(target) || isImmovable(target) || distance(actor, target) > tRange) {
       return { game, messages: [`${actor.name} holds position.`], type: 'pass' };
     }
-    const { pull, position } = tractorLock(actor, target, game.gridSize ?? GRID_SIZE, null, powerEffect(game, actor, 'tractor'));
+    const grid = game.gridSize ?? GRID_SIZE;
+    const destination = game.reimagined && Number.isFinite(action.towardX) && Number.isFinite(action.towardY)
+      ? { x: Math.max(0, Math.min(grid, Math.round(action.towardX))), y: Math.max(0, Math.min(grid, Math.round(action.towardY))) }
+      : null;
+    const { pull, position } = tractorLock(actor, target, grid, destination, powerEffect(game, actor, 'tractor'));
     if (plotDest) {
       // Round 32: the lock schedules a TOW — the same pull total, hauled
       // smoothly across the sub-ticks; the slam's collision resolves in the
@@ -798,7 +861,17 @@ const resolveDisabledSurrenderRules = (game) => {
     // does not become a derelict of "Neutral" lingering in the field.
     if (isNeutral(ship)) return ship;
     if (!game.resigned && ship.id === game.playerShipId) return ship;
-    if (ship.systems.engines > 0 || ship.systems.phasers > 0 || ship.systems.photons > 0) return ship;
+    const hardwareDead = ship.systems.engines <= 0 && ship.systems.phasers <= 0 && ship.systems.photons <= 0;
+    // Stream 4 stalemate fix: in Reimagined, a reactor-dead non-base hull with
+    // zero effective engines and zero effective weapons output (and not docked
+    // at a healthy friendly dockyard) also strikes its colors instead of freezing
+    // the field into a hopeless draw.
+    const reactorDead = game.reimagined
+      && reactorOutput(ship, game) <= 0
+      && powerEffect(game, ship, 'engines') <= 0
+      && powerEffect(game, ship, 'weapons') <= 0
+      && !dockedAt(game, ship);
+    if (!hardwareDead && !reactorDead) return ship;
     messages.push(`${ship.name} is disabled and strikes its colors.  Its crew takes to escape pods.`);
     events.push(terminalEvent('surrender', 'disabled', ship));
     return { ...ship, status: 'vacant', crew: 0, tractorBy: null };
@@ -852,8 +925,19 @@ const relayOrdersRules = (game) => {
       return ship && isActive(ship) ? `${ship.name} receives your order to ${describeOrder(game, pending[id])}.` : null;
     })
     .filter(Boolean);
+  let stances = game.stances;
+  for (const id of ids) {
+    if (pending[id]?.type === 'withdraw' && stances?.[id] !== 'silent') {
+      stances = { ...(stances ?? {}), [id]: 'evasive' };
+    }
+  }
   return {
-    game: { ...game, orders: { ...(game.orders ?? {}), ...pending }, pendingOrders: {} },
+    game: {
+      ...game,
+      ...(stances !== game.stances ? { stances } : {}),
+      orders: { ...(game.orders ?? {}), ...pending },
+      pendingOrders: {},
+    },
     messages,
   };
 };
@@ -875,20 +959,29 @@ const resolveDockingRules = (game) => {
     if (!base) return ship;
     const shields = Math.min(shieldCapacity(ship), ship.shields + Math.ceil(shieldCapacity(ship) * DOCKING.shieldRate));
     const crew = Math.min(crewCapacity(ship), ship.crew + DOCKING.crewRate);
-    // The dockyard also rebuilds hardware, one unit per stardate, starting with the
-    // system that has lost the most.
+    // The dockyard also rebuilds hardware, 1 unit per stardate (+1 extra for
+    // Federation `modular` hulls/prizes), starting with the system that has
+    // lost the most each step.
     const systems = { ...ship.systems };
     const template = templateSystems(ship);
-    const damaged = Object.keys(template)
-      .filter((name) => systems[name] < template[name])
-      .sort((a, b) => (template[b] - systems[b]) - (template[a] - systems[a]) || a.localeCompare(b));
-    const repaired = damaged[0] ?? null;
-    if (repaired) systems[repaired] += 1;
-    if (shields === ship.shields && crew === ship.crew && !repaired) return ship;
+    const repairBudget = 1 + (factionTrait(ship, game)?.dockyardBonusSystems ?? 0);
+    const repairedCounts = {};
+    let totalRepaired = 0;
+    for (let step = 0; step < repairBudget; step += 1) {
+      const damaged = Object.keys(template)
+        .filter((name) => systems[name] < template[name])
+        .sort((a, b) => (template[b] - systems[b]) - (template[a] - systems[a]) || a.localeCompare(b));
+      const pick = damaged[0];
+      if (!pick) break;
+      systems[pick] += 1;
+      repairedCounts[pick] = (repairedCounts[pick] ?? 0) + 1;
+      totalRepaired += 1;
+    }
+    if (shields === ship.shields && crew === ship.crew && totalRepaired === 0) return ship;
     const gains = [
       shields > ship.shields ? `shields +${shields - ship.shields}` : null,
       crew > ship.crew ? `${crew - ship.crew} crew transferred` : null,
-      repaired ? `${repaired} +1` : null,
+      ...Object.entries(repairedCounts).map(([name, count]) => `${name} +${count}`),
     ].filter(Boolean);
     messages.push(`${ship.name} docks at ${base.name}: ${gains.join(', ')}.`);
     // Round 23: the yard's shield top-up pours into the breakdown — focused arc
@@ -920,7 +1013,8 @@ const resolvePowerRegenRules = (game) => {
     if (!isActive(ship)) return ship;
     const capacity = shieldCapacity(ship);
     if (ship.shields >= capacity) return ship;
-    const gained = Math.min(capacity - ship.shields, Math.floor(capacity * POWER.shieldRegenRate * powerEffect(game, ship, 'shields')));
+    const regenFactor = stanceOf(game, ship) === 'silent' ? SENSORS.silentRegenFactor : 1;
+    const gained = Math.min(capacity - ship.shields, Math.floor(capacity * POWER.shieldRegenRate * powerEffect(game, ship, 'shields') * regenFactor));
     if (gained <= 0) return ship;
     messages.push(`${ship.name}'s reactor restores ${gained} shield power.`);
     // Round 23: the trickle refills the focused arc first, then the weakest.
@@ -996,7 +1090,7 @@ const resolveEncountersRules = (game) => {
   // in the deep field can never hold its alliance in the war forever.
   const waiting = game.ships.map((ship) => {
     if (ship.encounter?.type !== 'distress' || !isActive(ship) || systemUnits(ship, 'engines') > 0) return ship;
-    if (maintainedTowPair(game)?.target.id === ship.id) return ship;
+    if (maintainedTowPairs(game).some((pair) => pair.target.id === ship.id)) return ship;
     if (game.turn - (ship.encounter.turn ?? game.turn) < ENCOUNTERS.distressPatience) return ship;
     messages.push(`Nobody came for the ${ship.name}. Its crew takes to the pods, and the hull goes dark.`);
     return { ...ship, status: 'vacant', crew: 0, tractorBy: null };
