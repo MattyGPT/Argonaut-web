@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_CONCURRENT_FX, playEffects, replayEffects, updateEffectsCamera } from '../ui/fx.js';
+import { createGame, getShip } from '../game/state.js';
+import {
+  MAX_CONCURRENT_FX,
+  buildImpactCallout,
+  filterVisibleEffects,
+  playEffects,
+  replayEffects,
+  updateEffectsCamera,
+} from '../ui/fx.js';
 
 const svgNode = (name) => {
   const attributes = new Map();
@@ -309,6 +317,177 @@ test('shared FX rAF loop batches hull queries once per frame and enforces MAX_CO
     for (let i = 0; i < burst.length; i += 1) timers.shift()();
     assert.ok(svg.children.length <= MAX_CONCURRENT_FX,
       `transient FX count (${svg.children.length}) never exceeds MAX_CONCURRENT_FX (${MAX_CONCURRENT_FX})`);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+test('playEffects renders mapper-visible ally/enemy volleys with .fx-ambient and blocks nebula-hidden or distant fire', () => {
+  const previous = {
+    document: globalThis.document,
+    setTimeout: globalThis.setTimeout,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+  };
+  const timers = [];
+  const map = {
+    children: [],
+    querySelector() { return this.children[0] ?? null; },
+    querySelectorAll: () => [],
+    appendChild(child) { this.children.push(child); },
+  };
+  globalThis.document = {
+    createElementNS: (_ns, name) => ({
+      ...svgNode(name),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    }),
+  };
+  globalThis.setTimeout = (cb) => { timers.push(cb); };
+  globalThis.requestAnimationFrame = () => 1;
+
+  try {
+    const base = createGame({ seed: 'fx-ambient', reimagined: true });
+    const player = getShip(base, base.playerShipId);
+    const ally = base.ships.find((s) => s.faction === player.faction && s.id !== player.id && s.status === 'active');
+    const foes = base.ships.filter((s) => s.faction !== player.faction && s.status === 'active');
+    const visibleFoe = foes[0];
+    const nebulaFoe = foes[1];
+    const distantFoe = foes[2];
+
+    const game = {
+      ...base,
+      terrain: [{ id: 'neb-fx', type: 'nebula', x: 130, y: 100, radius: 14 }],
+      ships: base.ships.map((s) => {
+        if (s.id === player.id) return { ...s, x: 100, y: 100 };
+        if (s.id === ally.id) return { ...s, x: 112, y: 100 };
+        if (s.id === visibleFoe.id) return { ...s, x: 118, y: 108 };
+        if (s.id === nebulaFoe.id) return { ...s, x: 130, y: 100 }; // inside nebula > revealRange from player
+        if (s.id === distantFoe.id) return { ...s, x: 300, y: 300 }; // far beyond mapper range
+        return s;
+      }),
+    };
+
+    const playerShot = Object.freeze({ kind: 'phasers', fromId: player.id, toId: visibleFoe.id, x1: 100, y1: 100, x2: 118, y2: 108, hit: true });
+    const visibleFleetShot = Object.freeze({ kind: 'phasers', fromId: ally.id, toId: visibleFoe.id, x1: 112, y1: 100, x2: 118, y2: 108, hit: true });
+    const nebulaShot = Object.freeze({ kind: 'phasers', fromId: nebulaFoe.id, toId: ally.id, x1: 130, y1: 100, x2: 112, y2: 100, hit: true });
+    const distantShot = Object.freeze({ kind: 'phasers', fromId: distantFoe.id, toId: nebulaFoe.id, x1: 300, y1: 300, x2: 130, y2: 100, hit: true });
+
+    const filtered = filterVisibleEffects([playerShot, visibleFleetShot, nebulaShot, distantShot], player.id, { game });
+    assert.equal(filtered.length, 2, 'only player shot and mapper-visible non-nebula fleet shot pass');
+    assert.equal(filtered[0].ambient, false, 'player shot is foregrounded');
+    assert.equal(filtered[1].ambient, true, 'ally/enemy visible volley is ambient');
+
+    playEffects([playerShot, visibleFleetShot, nebulaShot, distantShot], map, player.id, { minX: 0, minY: 0, width: 320, height: 320 }, { game });
+    while (timers.length) timers.shift()();
+    const lines = map.children[0].children.filter((node) => node.name === 'line');
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].getAttribute('class'), 'fx-phaser', 'player beam has no fx-ambient');
+    assert.equal(lines[1].getAttribute('class'), 'fx-phaser fx-ambient', 'ambient fleet beam is tagged fx-ambient');
+
+    // visibleIds path works cleanly when game is omitted.
+    const byIds = filterVisibleEffects([visibleFleetShot, distantShot], player.id, { visibleIds: new Set([ally.id, visibleFoe.id]) });
+    assert.equal(byIds.length, 1);
+    assert.equal(byIds[0].ambient, true);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+test('impact callouts honor snapshotKnowledge internalsKnown, reduced-motion, and Classic suppression', () => {
+  const previous = {
+    document: globalThis.document,
+    setTimeout: globalThis.setTimeout,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+  };
+  const timers = [];
+  const map = {
+    children: [],
+    querySelector() { return this.children[0] ?? null; },
+    querySelectorAll: () => [],
+    appendChild(child) { this.children.push(child); },
+  };
+  globalThis.document = {
+    createElementNS: (_ns, name) => ({
+      ...svgNode(name),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    }),
+  };
+  globalThis.setTimeout = (cb) => { timers.push(cb); };
+  globalThis.requestAnimationFrame = () => 1;
+
+  try {
+    const base = createGame({ seed: 'fx-callouts', reimagined: true });
+    const player = getShip(base, base.playerShipId);
+    const ally = base.ships.find((s) => s.faction === player.faction && s.id !== player.id && s.status === 'active');
+    const foe = base.ships.find((s) => s.faction !== player.faction && s.status === 'active');
+    const game = {
+      ...base,
+      terrain: [],
+      ships: base.ships.map((s) => {
+        if (s.id === player.id) return { ...s, x: 100, y: 100 };
+        if (s.id === ally.id) return { ...s, x: 110, y: 100 };
+        if (s.id === foe.id) return { ...s, x: 115, y: 100 };
+        return s;
+      }),
+    };
+
+    const hitOnUnscanned = { kind: 'phasers', fromId: player.id, toId: foe.id, x1: 100, y1: 100, x2: 115, y2: 100, hit: true, damage: 24, shieldLoss: 24, arc: 'fore' };
+    assert.equal(buildImpactCallout(hitOnUnscanned, { game, playerId: player.id }), null,
+      'unscanned enemy never leaks damage numbers in callouts');
+
+    const scannedGame = { ...game, scanned: { ...game.scanned, [foe.id]: true } };
+    assert.deepEqual(buildImpactCallout(hitOnUnscanned, { game: scannedGame, playerId: player.id }), {
+      text: '-24 SHD', kind: 'shield', targetId: foe.id,
+    });
+
+    // Authoritative record drives ARC BREACH and DISABLED cleanly.
+    const breachRecord = {
+      kind: 'weapon-resolution',
+      actorId: player.id,
+      targetId: foe.id,
+      payload: {
+        weapon: 'phasers',
+        result: 'hit',
+        arc: 'fore',
+        damage: 30,
+        consequences: {
+          before: { shields: 50, arcs: { fore: 10 }, systems: { engines: 3 } },
+          after: { shields: 20, arcs: { fore: 0 }, systems: { engines: 3 } },
+          delta: { shields: -30, crew: 0, systems: { engines: 0 } },
+        },
+      },
+    };
+    assert.equal(buildImpactCallout({ kind: 'phasers', fromId: player.id, toId: foe.id, hit: true, arc: 'fore' }, {
+      game: scannedGame, playerId: player.id, record: breachRecord,
+    })?.text, 'ARC BREACH');
+
+    const disabledRecord = {
+      ...breachRecord,
+      payload: {
+        ...breachRecord.payload,
+        consequences: {
+          before: { shields: 0, arcs: { fore: 0 }, systems: { engines: 1 } },
+          after: { shields: 0, arcs: { fore: 0 }, systems: { engines: 0 } },
+          delta: { shields: 0, crew: -4, systems: { engines: -1 } },
+        },
+      },
+    };
+    assert.equal(buildImpactCallout({ kind: 'phasers', fromId: player.id, toId: foe.id, hit: true, arc: 'fore' }, {
+      game: scannedGame, playerId: player.id, record: disabledRecord,
+    })?.text, 'DISABLED');
+
+    // Friendly and own ship hits allow callouts; reducedMotion and Classic suppress them.
+    const hitOnAlly = { kind: 'phasers', fromId: foe.id, toId: ally.id, x1: 115, y1: 100, x2: 110, y2: 100, hit: true, shieldLoss: 18 };
+    assert.equal(buildImpactCallout(hitOnAlly, { game, playerId: player.id })?.text, '-18 SHD');
+    assert.equal(buildImpactCallout(hitOnAlly, { game, playerId: player.id, reducedMotion: true }), null, 'suppressed under reduced-motion');
+    assert.equal(buildImpactCallout(hitOnAlly, { game, playerId: player.id, classic: true }), null, 'suppressed in Classic mode');
+
+    // Renders .fx-callout text node onto SVG layer when authorized.
+    playEffects([hitOnUnscanned], map, player.id, { minX: 0, minY: 0, width: 320, height: 320 }, { game: scannedGame, reducedMotion: false, classic: false });
+    timers.shift()();
+    const calloutNode = map.children[0].children.find((node) => (node.getAttribute('class') ?? '').includes('fx-callout'));
+    assert.ok(calloutNode, '.fx-callout renders for scanned-visible enemy');
+    assert.equal(calloutNode.textContent, '-24 SHD');
+    assert.equal(calloutNode.getAttribute('aria-hidden'), 'true');
   } finally {
     Object.assign(globalThis, previous);
   }

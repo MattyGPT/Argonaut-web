@@ -1,4 +1,7 @@
 import { GRID_SIZE, REALTIME, SPREAD } from '../game/constants.js';
+import { getShip, nebulaHides } from '../game/state.js';
+import { snapshotKnowledge } from '../game/battle-records.js';
+import { isOperation, operationVisible } from '../game/operations.js';
 import { isTerminalEvent } from './battle-events.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -11,6 +14,7 @@ const SPREAD_DURATION_MS = 300;
 const BOOM_DURATION_MS = 560;
 const SPLASH_DURATION_MS = 500;
 const MOVE_DURATION_MS = 900;
+const CALLOUT_DURATION_MS = 920;
 
 /** Upper bound on concurrent transient FX nodes so dense salvos stay smooth. */
 export const MAX_CONCURRENT_FX = 48;
@@ -236,16 +240,222 @@ const arcFlarePathD = (center, angle, sx, sy) => {
   return `M ${start.x} ${start.y} A ${rx} ${ry} 0 0 1 ${end.x} ${end.y}`;
 };
 
+const ambientSuffix = (ambient) => (ambient ? ' fx-ambient' : '');
+
+const isReducedMotion = (options = {}) => (
+  typeof options.reducedMotion === 'boolean'
+    ? options.reducedMotion
+    : Boolean(typeof globalThis.window?.matchMedia === 'function'
+      && globalThis.window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+);
+
+const isClassicPresentation = (options = {}) => (
+  typeof options.classic === 'boolean'
+    ? options.classic
+    : Boolean(globalThis.document?.body?.classList?.contains?.('classic')
+      || (options.game && !options.game.reimagined))
+);
+
+/**
+ * Pure epistemic visibility check for one hull endpoint against `snapshotKnowledge`
+ * and `nebulaHides` (plus `operationVisible` during operations).
+ */
+const shipVisibleToObserver = (game, observer, ship, knowledge, shipKnowledge) => {
+  if (!ship) return false;
+  if (knowledge.spectator) return true;
+  if (!shipKnowledge?.visible) return false;
+  if (observer && nebulaHides(game, observer, ship)) return false;
+  if (isOperation(game) && observer && ship.faction !== observer.faction && !operationVisible(game, observer, ship)) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Pure visibility & ambient-classification filter for combat FX events.
+ *
+ * - Terminal broadcasts and events touching `playerId` always render foregrounded (`ambient: false`).
+ * - When `options.game` is supplied, mapper-visible non-nebula-hidden ally and enemy volleys
+ *   also render live tagged as `ambient: true` — requiring BOTH endpoints of a directional volley
+ *   to be visible so a hidden nebula shooter never leaks its position.
+ * - When `options.visibleIds` (Set or iterable) is supplied without `options.game`, non-player
+ *   volleys whose endpoints are inside `visibleIds` render as `ambient: true`.
+ * - When neither `options.game` nor `options.visibleIds` is supplied, legacy player-only filtering
+ *   applies for 100% backwards compatibility.
+ */
+export const filterVisibleEffects = (events, playerId, options = {}) => {
+  if (!events?.length) return [];
+  const game = options.game ?? null;
+  const visibleIds = options.visibleIds
+    ? (options.visibleIds instanceof Set ? options.visibleIds : new Set(options.visibleIds))
+    : null;
+  const observer = game ? getShip(game, playerId ?? game.playerShipId) : null;
+  const records = Array.isArray(options.records) ? options.records : null;
+  const usedRecords = records ? new Set() : null;
+
+  const matchRecord = (e) => {
+    if (!records || !e.hit || isTerminalEvent(e) || e.kind === 'explosion') return null;
+    for (let i = 0; i < records.length; i += 1) {
+      if (usedRecords.has(i)) continue;
+      const rec = records[i];
+      if (rec?.kind !== 'weapon-resolution') continue;
+      if (rec.actorId === e.fromId && rec.targetId === e.toId && rec.payload?.weapon === e.kind && rec.payload?.result === 'hit') {
+        usedRecords.add(i);
+        return rec;
+      }
+    }
+    return null;
+  };
+
+  const out = [];
+  for (const e of events) {
+    if (!e) continue;
+    if (isTerminalEvent(e)) {
+      out.push({ event: e, ambient: false, record: null });
+      continue;
+    }
+    if (e.fromId === playerId || e.toId === playerId) {
+      out.push({ event: e, ambient: false, record: matchRecord(e) });
+      continue;
+    }
+    if (game) {
+      const fromShip = e.fromId ? getShip(game, e.fromId) : null;
+      const toShip = e.toId ? getShip(game, e.toId) : null;
+      const knowledge = snapshotKnowledge(game, { actor: fromShip, target: toShip, kind: e.kind });
+      const targetOk = shipVisibleToObserver(game, observer, toShip, knowledge, knowledge.target);
+      if (e.kind === 'explosion') {
+        if (targetOk) out.push({ event: e, ambient: true, record: null });
+      } else {
+        const actorOk = shipVisibleToObserver(game, observer, fromShip, knowledge, knowledge.actor);
+        if (actorOk && targetOk) out.push({ event: e, ambient: true, record: matchRecord(e) });
+      }
+      continue;
+    }
+    if (visibleIds) {
+      if (e.kind === 'explosion') {
+        if (e.toId && visibleIds.has(e.toId)) out.push({ event: e, ambient: true, record: null });
+      } else if (e.fromId && e.toId && visibleIds.has(e.fromId) && visibleIds.has(e.toId)) {
+        out.push({ event: e, ambient: true, record: matchRecord(e) });
+      }
+    }
+  }
+  return out;
+};
+
+/**
+ * Pure `snapshotKnowledge`-honest impact callout builder.
+ * Emits a concise callout (`DISABLED`, `ARC BREACH`, `-24 SHD`, `-12 ION`, `-14 HULL`)
+ * ONLY when target internals are authorized (own ship, friendly, spectator, or
+ * scanned-visible) and callouts are not suppressed by `prefers-reduced-motion` or
+ * Classic mode. Never leaks hidden enemy numbers.
+ */
+export const buildImpactCallout = (event, options = {}) => {
+  if (!event || !event.hit || event.historical || isTerminalEvent(event) || event.kind === 'explosion') return null;
+  if (options.callouts === false) return null;
+  if (isReducedMotion(options)) return null;
+  if (isClassicPresentation(options) && options.callouts !== true) return null;
+
+  const game = options.game ?? null;
+  const record = options.record ?? null;
+  let internalsKnown = false;
+
+  if (game) {
+    const observer = getShip(game, options.playerId ?? game.playerShipId);
+    const fromShip = event.fromId ? getShip(game, event.fromId) : null;
+    const toShip = event.toId ? getShip(game, event.toId) : null;
+    const k = snapshotKnowledge(game, { actor: fromShip, target: toShip, kind: event.kind });
+    const visible = shipVisibleToObserver(game, observer, toShip, k, k.target);
+    internalsKnown = Boolean(visible && (k.spectator || k.target?.own || k.target?.friendly || k.target?.scanned));
+  } else if (record?.knowledge) {
+    const k = record.knowledge;
+    const seen = k.target;
+    internalsKnown = Boolean(seen && (k.spectator || seen.own || seen.friendly || (seen.visible && seen.scanned)));
+  } else if (options.playerId && event.toId === options.playerId) {
+    internalsKnown = true;
+  }
+
+  if (!internalsKnown) return null;
+
+  const conseq = record?.payload?.consequences ?? null;
+  const before = conseq?.before ?? null;
+  const after = conseq?.after ?? null;
+  const delta = conseq?.delta ?? null;
+
+  const disabledSystems = Array.isArray(event.disabledSystems)
+    ? event.disabledSystems
+    : (before?.systems && after?.systems
+      ? Object.keys(before.systems).filter((name) => before.systems[name] > 0 && after.systems[name] === 0)
+      : []);
+  const disabled = Boolean(event.disabled) || disabledSystems.length > 0;
+
+  const arc = event.arc ?? record?.payload?.arc ?? null;
+  const penetratedInternals = Boolean(
+    delta && ((delta.crew ?? 0) < 0 || Object.values(delta.systems ?? {}).some((d) => d < 0)),
+  );
+  const arcBreach = Boolean(event.arcBreach) || Boolean(
+    arc && before?.arcs && after?.arcs && (
+      (before.arcs[arc] > 0 && after.arcs[arc] === 0)
+      || (before.arcs[arc] === 0 && penetratedInternals)
+    ),
+  );
+
+  const shieldLoss = Number.isFinite(event.shieldLoss) && event.shieldLoss > 0
+    ? Math.round(event.shieldLoss)
+    : (Number.isFinite(delta?.shields) && delta.shields < 0 ? Math.round(Math.abs(delta.shields)) : 0);
+
+  const rawDamage = Number.isFinite(event.damage) && event.damage > 0
+    ? Math.round(event.damage)
+    : (Number.isFinite(record?.payload?.damage) && record.payload.damage > 0 ? Math.round(record.payload.damage) : 0);
+
+  if (disabled) {
+    return { text: 'DISABLED', kind: 'disabled', targetId: event.toId ?? null };
+  }
+  if (arcBreach) {
+    return { text: 'ARC BREACH', kind: 'breach', targetId: event.toId ?? null };
+  }
+  if (event.kind === 'ion' && (shieldLoss > 0 || rawDamage > 0)) {
+    return { text: `-${shieldLoss || rawDamage} ION`, kind: 'ion', targetId: event.toId ?? null };
+  }
+  if (shieldLoss > 0) {
+    return { text: `-${shieldLoss} SHD`, kind: 'shield', targetId: event.toId ?? null };
+  }
+  if (rawDamage > 0) {
+    const bareHull = before?.shields === 0 || event.shieldLoss === 0;
+    return bareHull
+      ? { text: `-${rawDamage} HULL`, kind: 'hull', targetId: event.toId ?? null }
+      : { text: `-${rawDamage} SHD`, kind: 'shield', targetId: event.toId ?? null };
+  }
+  return null;
+};
+
+/** Brief floating damage/breach/disabled callout anchored above the struck hull. */
+const drawCallout = (svg, map, at, callout, frame, ambient = false) => {
+  if (!callout?.text) return null;
+  const label = document.createElementNS(SVG_NS, 'text');
+  label.setAttribute('class', `fx-callout fx-callout-${callout.kind}${ambientSuffix(ambient)}`);
+  label.setAttribute('data-callout-kind', callout.kind);
+  label.setAttribute('aria-hidden', 'true');
+  label.setAttribute('x', 0);
+  label.setAttribute('y', -22);
+  label.setAttribute('text-anchor', 'middle');
+  label.setAttribute('font-size', 11);
+  label.setAttribute('transform', `translate(${at.x} ${at.y}) scale(${frame.sx} ${frame.sy})`);
+  label.textContent = callout.text;
+  svg.appendChild(label);
+  trackTransient(map, label, CALLOUT_DURATION_MS);
+  return label;
+};
+
 /**
  * A shield-arc flare: a bow of light hugging the hull plating on the struck
  * quarter, centered on the target hull at FLARE_RADIUS_PX screen pixels so it
  * wraps outside the plating instead of floating off in vacuum. Drawn only for
  * aimed hits that name an arc (phasers, photons, spread primary).
  */
-const drawArcFlare = (svg, map, e, center, angle, frame) => {
+const drawArcFlare = (svg, map, e, center, angle, frame, ambient = false) => {
   const path = document.createElementNS(SVG_NS, 'path');
   path.setAttribute('d', arcFlarePathD(center, angle, frame.sx, frame.sy));
-  path.setAttribute('class', `fx-arcflare fx-arcflare-${e.kind}`);
+  path.setAttribute('class', `fx-arcflare fx-arcflare-${e.kind}${ambientSuffix(ambient)}`);
   path.setAttribute('vector-effect', 'non-scaling-stroke');
   svg.appendChild(path);
   const started = performance.now();
@@ -279,17 +489,19 @@ const drawArcFlare = (svg, map, e, center, angle, frame) => {
 };
 
 /** A short ring where a beam landed, so hits read as impacts and not just lines. */
-const drawImpact = (svg, map, at) => {
+const drawImpact = (svg, map, at, ambient = false) => {
   const flash = document.createElementNS(SVG_NS, 'circle');
   flash.setAttribute('cx', at.x);
   flash.setAttribute('cy', at.y);
-  flash.setAttribute('class', 'fx-impact');
+  flash.setAttribute('class', `fx-impact${ambientSuffix(ambient)}`);
   svg.appendChild(flash);
   trackTransient(map, flash, IMPACT_DURATION_MS);
   return flash;
 };
 
-const drawBeam = (svg, e, map) => {
+const drawBeam = (svg, e, map, meta = {}) => {
+  const ambient = Boolean(meta.ambient);
+  const callout = meta.callout ?? null;
   if (e.historical) {
     const { sx, sy } = readFrameContext(map, svg, []);
     for (const [x, y, name, role] of [[e.x1, e.y1, e.actorName ?? 'Shooter', 'origin'], [e.x2, e.y2, e.targetName ?? 'Target', e.hit ? 'target' : 'aim']]) {
@@ -315,12 +527,13 @@ const drawBeam = (svg, e, map) => {
   const line = document.createElementNS(SVG_NS, 'line');
   // Ion/EMP (round 22a) draws as its own arc-colored beam; phasers keep theirs.
   const beam = e.kind === 'ion' ? 'fx-ion' : 'fx-phaser';
-  line.setAttribute('class', `${beam}${e.focus ? ' focused' : ''}${e.hit ? '' : ' miss'}`);
+  line.setAttribute('class', `${beam}${e.focus ? ' focused' : ''}${e.hit ? '' : ' miss'}${ambientSuffix(ambient)}`);
   line.setAttribute('vector-effect', 'non-scaling-stroke');
   svg.appendChild(line);
-  const flash = e.hit ? drawImpact(svg, map, { x: e.x2, y: e.y2 }) : null;
+  const flash = e.hit ? drawImpact(svg, map, { x: e.x2, y: e.y2 }, ambient) : null;
   const started = performance.now();
   let flared = false;
+  let calledOut = false;
   let job = null;
   trackTransient(map, line, BEAM_DURATION_MS, () => {
     if (job) stateFor(map).jobs.delete(job);
@@ -345,7 +558,11 @@ const drawBeam = (svg, e, map) => {
         flash.setAttribute('cy', at.y);
         if (e.arc && !e.historical && !flared) {
           flared = true;
-          drawArcFlare(svg, map, e, to, at.angle, frame);
+          drawArcFlare(svg, map, e, to, at.angle, frame, ambient);
+        }
+        if (callout && !e.historical && !calledOut) {
+          calledOut = true;
+          drawCallout(svg, map, to, callout, frame, ambient);
         }
       }
       if (e.historical) return false;
@@ -355,22 +572,22 @@ const drawBeam = (svg, e, map) => {
   addJob(map, svg, job, started);
 };
 
-const drawExplosion = (svg, map, e, small = false) => {
+const drawExplosion = (svg, map, e, small = false, ambient = false) => {
   const boom = document.createElementNS(SVG_NS, 'circle');
   boom.setAttribute('cx', e.x2);
   boom.setAttribute('cy', e.y2);
-  boom.setAttribute('class', `fx-boom${small ? ' small' : ''}`);
+  boom.setAttribute('class', `fx-boom${small ? ' small' : ''}${ambientSuffix(ambient)}`);
   svg.appendChild(boom);
   trackTransient(map, boom, BOOM_DURATION_MS);
 };
 
 /** The splash ring a spread salvo draws at its impact, sized to the real radius. */
-const drawSplash = (svg, map, at) => {
+const drawSplash = (svg, map, at, ambient = false) => {
   const ring = document.createElementNS(SVG_NS, 'circle');
   ring.setAttribute('cx', at.x);
   ring.setAttribute('cy', at.y);
   ring.setAttribute('r', SPREAD.splashRadius);
-  ring.setAttribute('class', 'fx-splash');
+  ring.setAttribute('class', `fx-splash${ambientSuffix(ambient)}`);
   ring.setAttribute('vector-effect', 'non-scaling-stroke');
   svg.appendChild(ring);
   trackTransient(map, ring, SPLASH_DURATION_MS);
@@ -382,9 +599,9 @@ const drawSplash = (svg, map, at) => {
  * every zoom and aspect ratio, anchors launch and impact to displayed hulls,
  * and fires the P3b shield-arc flare when an aimed warhead names its struck arc.
  */
-const drawProjectile = (svg, e, map, { className, radiusPx, duration, splash = false }) => {
+const drawProjectile = (svg, e, map, { className, radiusPx, duration, splash = false, ambient = false, callout = null }) => {
   const dot = document.createElementNS(SVG_NS, 'ellipse');
-  dot.setAttribute('class', className);
+  dot.setAttribute('class', `${className}${ambientSuffix(ambient)}`);
   svg.appendChild(dot);
   const start = performance.now();
   let launchFrom = null;
@@ -411,9 +628,10 @@ const drawProjectile = (svg, e, map, { className, radiusPx, duration, splash = f
       entry.remove();
       if (e.hit) {
         const at = e.arc && !e.historical ? struckPoint(frame, launchFrom, to) : { ...to, angle: null };
-        if (splash) drawSplash(svg, map, to);
-        drawExplosion(svg, map, { ...e, x2: at.x, y2: at.y }, true);
-        if (e.arc && !e.historical) drawArcFlare(svg, map, e, to, at.angle, frame);
+        if (splash) drawSplash(svg, map, to, ambient);
+        drawExplosion(svg, map, { ...e, x2: at.x, y2: at.y }, true, ambient);
+        if (e.arc && !e.historical) drawArcFlare(svg, map, e, to, at.angle, frame, ambient);
+        if (callout && !e.historical) drawCallout(svg, map, to, callout, frame, ambient);
       }
       return false;
     },
@@ -421,11 +639,13 @@ const drawProjectile = (svg, e, map, { className, radiusPx, duration, splash = f
   addJob(map, svg, job, start);
 };
 
-const drawTorpedo = (svg, e, map) => drawProjectile(svg, e, map, {
+const drawTorpedo = (svg, e, map, meta = {}) => drawProjectile(svg, e, map, {
   className: 'fx-photon',
   radiusPx: PHOTON_RADIUS_PX,
   duration: TORPEDO_DURATION_MS,
   splash: false,
+  ambient: Boolean(meta.ambient),
+  callout: meta.callout ?? null,
 });
 
 /**
@@ -433,11 +653,13 @@ const drawTorpedo = (svg, e, map) => drawProjectile(svg, e, map, {
  * expanding splash ring showing the area the salvo caught (the primary plus every
  * hull inside `SPREAD.splashRadius`), plus the struck-arc flare on the primary.
  */
-const drawSpread = (svg, e, map) => drawProjectile(svg, e, map, {
+const drawSpread = (svg, e, map, meta = {}) => drawProjectile(svg, e, map, {
   className: 'fx-spread',
   radiusPx: SPREAD_RADIUS_PX,
   duration: SPREAD_DURATION_MS,
   splash: true,
+  ambient: Boolean(meta.ambient),
+  callout: meta.callout ?? null,
 });
 
 const drawTerminal = (svg, event) => {
@@ -465,24 +687,41 @@ const drawTerminal = (svg, event) => {
   setTimeout(() => marker.remove(), event.presentationDuration ?? TERMINAL_EFFECT_MS);
 };
 
-const draw = (svg, e, map) => {
-  if (e.kind === 'phasers' || e.kind === 'ion') drawBeam(svg, e, map);
-  else if (e.kind === 'photons') drawTorpedo(svg, e, map);
-  else if (e.kind === 'spread') drawSpread(svg, e, map);
-  else if (e.kind === 'explosion') drawExplosion(svg, map, e);
+const draw = (svg, e, map, meta = {}) => {
+  if (e.kind === 'phasers' || e.kind === 'ion') drawBeam(svg, e, map, meta);
+  else if (e.kind === 'photons') drawTorpedo(svg, e, map, meta);
+  else if (e.kind === 'spread') drawSpread(svg, e, map, meta);
+  else if (e.kind === 'explosion') drawExplosion(svg, map, e, false, Boolean(meta.ambient));
   else if (isTerminalEvent(e)) drawTerminal(svg, e);
 };
 
-/** Draws beams/torpedoes/explosions for shots involving the command ship. */
-export const playEffects = (events, map, playerId, win = FULL_FIELD) => {
+/**
+ * Draws beams/torpedoes/explosions for shots involving the command ship, plus
+ * (when `options.game` or `options.visibleIds` is provided) mapper-visible,
+ * non-nebula-hidden ally and enemy fleet volleys tagged with `.fx-ambient`, and
+ * `snapshotKnowledge`-honest `.fx-callout` damage tags.
+ */
+export const playEffects = (events, map, playerId, win = FULL_FIELD, options = {}) => {
   if (!map || !events?.length) return;
-  const relevant = events.filter((e) => isTerminalEvent(e) || e.fromId === playerId || e.toId === playerId);
-  if (!relevant.length) return;
+  const entries = filterVisibleEffects(events, playerId, options);
+  if (!entries.length) return;
   const svg = layer(map, win);
-  relevant.forEach((e, i) => {
-    if (isTerminalEvent(e)) draw(svg, e, map);
-    else setTimeout(() => draw(svg, e, map), i * 160);
-  });
+  let foregroundIdx = 0;
+  let ambientIdx = 0;
+  for (const entry of entries) {
+    const { event, ambient, record } = entry;
+    if (isTerminalEvent(event)) {
+      draw(svg, event, map);
+      continue;
+    }
+    const callout = buildImpactCallout(event, { ...options, playerId, record });
+    const delay = ambient
+      ? Math.min(600, ambientIdx * 90)
+      : foregroundIdx * 160;
+    if (ambient) ambientIdx += 1;
+    else foregroundIdx += 1;
+    setTimeout(() => draw(svg, event, map, { ambient, callout }), delay);
+  }
 };
 
 /**
