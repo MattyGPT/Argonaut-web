@@ -5,6 +5,7 @@ import { applyPlayerAction } from '../game/actions.js';
 import {
   DRAWER_ORDERS,
   DRAWER_STANCES,
+  FLEET_SIGNAL_LIST,
   SQUADRON_MACROS,
   bindFleetDrawer,
   computeSquadronMacro,
@@ -177,6 +178,11 @@ test('renderFleetDrawer outputs accessible markup and bindFleetDrawer dispatches
     assert.match(html, new RegExp(`data-fleet-stance="${st.value}"`), `includes ${st.label} stance button`);
     assert.ok(html.includes(`>${st.label}</button>`), `renders user-facing label ${st.label}`);
   }
+  assert.equal(DRAWER_STANCES.find((s) => s.value === 'standard')?.label, 'Standard', 'unified Standard label matches console & ship menu');
+  assert.equal(DRAWER_STANCES.find((s) => s.value === 'silent')?.label, 'Silent', 'includes Silent running 4th stance');
+  for (const sig of FLEET_SIGNAL_LIST) {
+    assert.match(html, new RegExp(`data-fleet-signal="${sig.id}"`), `renders ${sig.id} fleet signal button`);
+  }
   for (const macro of SQUADRON_MACROS) {
     assert.match(html, new RegExp(`data-fleet-macro="${macro.id}"`), `renders ${macro.id} macro button`);
   }
@@ -192,16 +198,20 @@ test('renderFleetDrawer outputs accessible markup and bindFleetDrawer dispatches
     onFocusShip: (id) => calls.push(['focus', id]),
     onOrder: (id, order) => calls.push(['order', id, order]),
     onStance: (id, stance) => calls.push(['stance', id, stance]),
+    onSignal: (signalId) => calls.push(['signal', signalId]),
     onMacro: (macroId) => calls.push(['macro', macroId]),
   });
 
   // Ship focus click
   listeners.get('click')({ target: { dataset: { fleetFocus: cruiser.id }, closest: () => null } });
-  // Stance click (Balanced -> engine 'standard')
+  // Stance click (Standard -> engine 'standard', Silent -> engine 'silent')
   listeners.get('click')({ target: { dataset: { fleetStance: 'standard', stanceShip: cruiser.id }, closest: () => null } });
+  listeners.get('click')({ target: { dataset: { fleetStance: 'silent', stanceShip: cruiser.id }, closest: () => null } });
+  // Fleet signal click
+  listeners.get('click')({ target: { dataset: { fleetSignal: 'line-abreast' }, closest: () => null } });
   // Macro click
   listeners.get('click')({ target: { dataset: { fleetMacro: 'screen-flagship' }, closest: () => null } });
-  // Standing order select change ('free' -> engine 'focus', 'screen' -> with targetId)
+  // Standing order select change ('free' -> engine 'focus', 'screen' -> with targetId, 'relay' -> relay)
   listeners.get('change')({
     target: {
       dataset: { fleetOrder: cruiser.id },
@@ -218,13 +228,24 @@ test('renderFleetDrawer outputs accessible markup and bindFleetDrawer dispatches
       closest: () => null,
     },
   });
+  listeners.get('change')({
+    target: {
+      dataset: { fleetOrder: cruiser.id },
+      value: 'relay',
+      selectedOptions: [{ value: 'relay', dataset: {} }],
+      closest: () => null,
+    },
+  });
 
   assert.deepEqual(calls, [
     ['focus', cruiser.id],
     ['stance', cruiser.id, 'standard'],
+    ['stance', cruiser.id, 'silent'],
+    ['signal', 'line-abreast'],
     ['macro', 'screen-flagship'],
     ['order', cruiser.id, { type: 'focus', targetId: null, requested: 'free', needsTarget: false }],
     ['order', cruiser.id, { type: 'screen', targetId: flagship.id, requested: 'screen', needsTarget: false }],
+    ['order', cruiser.id, { type: 'relay', targetId: null, requested: 'relay', needsTarget: false }],
   ]);
 
   unbind();

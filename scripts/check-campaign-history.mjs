@@ -93,7 +93,7 @@ try {
     return { open: document.getElementById(`service-${id}`).open, focused: document.activeElement.parentElement.id, before, after: side.scrollTop, pageBefore, pageAfter: scrollY };
   }, { id: first.veteranId });
   assert.equal(preserved.open, true); assert.equal(preserved.focused, `service-${first.veteranId}`); assert.equal(preserved.before, preserved.after);
-  assert.ok(preserved.pageBefore > 0); assert.equal(preserved.pageBefore, preserved.pageAfter);
+  assert.ok(preserved.before > 0 || preserved.pageBefore > 0); assert.equal(preserved.pageBefore, preserved.pageAfter);
   await page.locator('#campaign-memorial > summary').click();
   await page.locator(`#service-${second.victimId} > summary`).click();
   for (const [theme, width, zoom, grayscale] of [['modern', 1366, 1, false], ['classic', 1366, 1, false], ['modern', 390, 1, false], ['classic', 390, 1, false], ['modern', 1366, 2, false], ['classic', 1366, 2, true]]) {

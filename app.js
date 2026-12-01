@@ -1,11 +1,11 @@
 import { paintContactDensity } from './ui/contacts.js';
 import { applyPlayerAction, defaultTargetFor, eligibleTargets, maneuverTo, orderTargets, REALTIME_COOLDOWN, sensorSweep } from './game/actions.js';
 import { calledSystemTargets, PREVIEW_WEAPONS, tacticsPreview } from './game/tactics-preview.js';
-import { SPECTATOR_TICK_MS, GRID_SIZE, LOADOUT, REALTIME, RULES_REVISION, SHIP_TEMPLATES, TARGETED_ORDERS, TERRAIN, WEAPONS } from './game/constants.js';
+import { FACTION_TRAITS, SPECTATOR_TICK_MS, GRID_SIZE, LOADOUT, RANGES, REALTIME, RULES_REVISION, SHIP_TEMPLATES, TARGETED_ORDERS, TERRAIN, WEAPONS } from './game/constants.js';
 import { createActionLog, recordAction, recordSweep, restoreActionLog } from './game/action-log.js';
 import { advanceReplay, createReplayArtifact, decodeReplay, encodeReplay, openReplay, replayCompatibility, replayDivergence, replayDone, replayLoadoutFaithful, replayOptionsFromGame, replayProgress, replayWar, seekReplay } from './game/replay.js';
 import { chronicleText, composeChronicle, createChronicle, recordChronicle, restoreChronicle } from './ui/chronicle.js';
-import { alertLevel, appendLog, createGame, defaultLoadout, distance, ensureScars, facingOf, fleetCost, fleetHulls, getShip, isActive, isImmovable, isSpectator, isTractorHeld, maintainedTowPair, nebulaHides, normalizeFleetSpec, sensorRange, systemUnits, templateSystems } from './game/state.js';
+import { alertLevel, appendLog, createGame, defaultLoadout, distance, ensureScars, facingOf, fleetCost, fleetHulls, getShip, isActive, isImmovable, isNeutral, isSpectator, isTractorHeld, maintainedTowPair, nebulaHides, normalizeFleetSpec, sensorRange, systemUnits, templateSystems, weaponRange } from './game/state.js';
 import { abandonEngagement, autoResolveNode, buyDockyard, createCampaign, nodeById, resolveNodeBattle, startNodeBattle, travelTo } from './game/campaign.js';
 import { scenarioFor } from './game/scenarios.js';
 import { positionAt, positionsOf, simTimeOf } from './game/realtime.js';
@@ -266,12 +266,9 @@ const persistChronicle = () => {
 let replaySession = null;
 
 /**
- * Feed the chronicle from the RAW batch. Deliberately NOT wired through the
- * campaign's `onRecords` hook into `collectRecords`: that seam also drives the P2
- * audio, and `voiceRecords` does not filter by `battleId` while hull ids are
- * deterministic per battle — so campaign records reaching it would play impact audio
- * for a fight the player is not in. Covering campaign engagements needs its own hook
- * plus that guard; see the L1 review.
+ * Feed the chronicle from the RAW batch. `voiceRecords` enforces a strict
+ * `battleId` + `!sectorMode()` guard so offscreen campaign garrison fights can
+ * never play impact audio in the player's bridge even if records share hull ids.
  */
 const chronicleRecords = (records) => {
   if (!records?.length) return;
@@ -490,11 +487,17 @@ const updateShipAudio = () => {
  * recomputed from state that has since moved on.
  */
 const voiceRecords = (records) => {
-  if (!game?.sound || !records?.length) return;
+  if (!game?.sound || !records?.length || sectorMode()) return;
+  // Critical safety guard: only voice records belonging to the player's active
+  // battle. Offscreen Campaign garrison resolutions carry their own battleId
+  // and must never play impact or radio audio in the player's bridge.
+  const activeBattleId = game.battleRecordState?.battleId ?? null;
+  const scoped = records.filter((record) => !record?.battleId || (activeBattleId !== null && record.battleId === activeBattleId));
+  if (!scoped.length) return;
   const ownShipId = game.playerShipId;
   const win = currentWindow();
   let traffic = false;
-  for (const record of records) {
+  for (const record of scoped) {
     const point = Number.isFinite(record.target?.x) ? record.target : getShip(game, record.targetId);
     const impact = impactVoiceModel(record, ownShipId, { point, win });
     if (impact) { playImpact(true, impact, { point, win }); continue; }
@@ -1282,6 +1285,77 @@ const renderFrame = () => {
   }
 };
 
+// Client-side Real-Time Auto-Pause preferences (pure presentation — never saved
+// in game state, never mutates authoritative state, never consumes RNG).
+const AUTO_PAUSE_KEY = 'argonaut-web-autopause-v1';
+const AUTO_PAUSE_TRIGGERS = ['hullHit', 'enemyInReach', 'redAlert', 'arrival'];
+const loadAutoPausePrefs = () => {
+  const defaults = { hullHit: false, enemyInReach: false, redAlert: false, arrival: false };
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTO_PAUSE_KEY) ?? 'null');
+    if (raw && typeof raw === 'object') {
+      for (const key of AUTO_PAUSE_TRIGGERS) defaults[key] = Boolean(raw[key]);
+    }
+  } catch { /* preferences are optional */ }
+  return defaults;
+};
+let autoPausePrefs = loadAutoPausePrefs();
+const syncAutoPauseUi = () => {
+  let activeCount = 0;
+  for (const key of AUTO_PAUSE_TRIGGERS) {
+    if (autoPausePrefs[key]) activeCount += 1;
+    const input = document.querySelector(`[data-autopause="${key}"]`);
+    if (input) input.checked = Boolean(autoPausePrefs[key]);
+  }
+  const badge = document.querySelector('#autopause-count');
+  if (badge) badge.textContent = activeCount > 0 ? ` (${activeCount})` : '';
+};
+const persistAutoPausePrefs = () => {
+  try { localStorage.setItem(AUTO_PAUSE_KEY, JSON.stringify(autoPausePrefs)); } catch { /* ignore */ }
+  syncAutoPauseUi();
+};
+const hasVisibleEnemyInReach = (state) => {
+  const actor = state ? getShip(state, state.playerShipId) : null;
+  if (!actor || !isActive(actor)) return false;
+  const mapperRange = sensorRange(state, actor, 'mapper');
+  const ownReach = Math.max(
+    systemUnits(actor, 'phasers') > 0 ? weaponRange(state, actor, 'phasers') : 0,
+    systemUnits(actor, 'photons') > 0 ? RANGES.photons : 0,
+  );
+  return state.ships.some((ship) => {
+    if (!isActive(ship) || ship.faction === actor.faction || isNeutral(ship)) return false;
+    const dist = distance(actor, ship);
+    if (dist > mapperRange || nebulaHides(state, actor, ship)) return false;
+    const enemyReach = Math.max(
+      systemUnits(ship, 'phasers') > 0 ? weaponRange(state, ship, 'phasers') : 0,
+      systemUnits(ship, 'photons') > 0 ? RANGES.photons : 0,
+    );
+    return (ownReach > 0 && dist <= ownReach) || (enemyReach > 0 && dist <= enemyReach);
+  });
+};
+const checkAutoPauseTrigger = (beforeGame, afterGame, stepRecords, prefs) => {
+  if (!beforeGame || !afterGame || !prefs) return null;
+  const beforeActor = getShip(beforeGame, beforeGame.playerShipId);
+  const afterActor = getShip(afterGame, afterGame.playerShipId);
+  if (prefs.hullHit) {
+    const tookDamageRecord = Array.isArray(stepRecords) && stepRecords.some(
+      (record) => record?.kind === 'damage' && record.targetId === beforeGame.playerShipId,
+    );
+    const lostHull = Boolean(beforeActor && afterActor && (afterActor.shields < beforeActor.shields || afterActor.crew < beforeActor.crew));
+    if (tookDamageRecord || lostHull) return 'Hull hit';
+  }
+  if (prefs.redAlert && beforeActor && afterActor && alertLevel(beforeActor) !== 'RED' && alertLevel(afterActor) === 'RED') {
+    return 'Red Alert';
+  }
+  if (prefs.enemyInReach && !hasVisibleEnemyInReach(beforeGame) && hasVisibleEnemyInReach(afterGame)) {
+    return 'Enemy in reach';
+  }
+  if (prefs.arrival && Boolean(beforeActor?.dest) && Boolean(afterActor) && !afterActor.dest && isActive(afterActor)) {
+    return 'Arrival';
+  }
+  return null;
+};
+
 let simRafId = null;
 let inSimLoop = false;
 const shouldRunSim = () => Boolean(
@@ -1327,12 +1401,14 @@ const simLoop = (now) => {
     let consumed = 0;
     let crossed = false;
     let journalChanged = false;
+    let autoPauseReason = null;
     const frameEvents = [];
     while (consumed < budget && !crossed && !game.outcome) {
       // Round 32: the continuum driver moves the field (with avoidance), meets
       // arrivals with rock strikes, sweeps mid-tick collisions, and runs the
       // boundary on a crossing — one sub-tick per call, whatever the frame rate.
       // The snapshots feed the backward interpolation renderFrame draws with.
+      const prevGame = game;
       const snapshot = positionsOf(game);
       const ordnanceSnapshot = Object.fromEntries((game.ordnance ?? []).map((warhead) => [warhead.id, { x: warhead.x, y: warhead.y }]));
       const step = stepContinuum(game);
@@ -1344,12 +1420,19 @@ const simLoop = (now) => {
       frameEvents.push(...step.events.map((event) => ({ ...event, resolutionId: simTimeOf(step.game) })));
       crossed = step.crossed;
       consumed += 1;
+      if (!game.outcome && (!practiceSession || game.practice.status === 'active')) {
+        autoPauseReason = checkAutoPauseTrigger(prevGame, game, step.records, autoPausePrefs);
+        if (autoPauseReason) break;
+      }
       if (practiceSession && game.practice.status !== 'active') break;
     }
     // Unspent sub-ticks stay in the accumulator: the core never loses or gains
     // time to a frame rate.
-    simAccumulator = Math.max(0, simAccumulator - consumed * subtickMs);
-    if (game.outcome || crossed || frameEvents.length || journalChanged) {
+    simAccumulator = autoPauseReason ? 0 : Math.max(0, simAccumulator - consumed * subtickMs);
+    if (autoPauseReason) {
+      view = { ...view, paused: true, autoPauseReason };
+    }
+    if (autoPauseReason || game.outcome || crossed || frameEvents.length || journalChanged) {
       // A full render draws the true state; snap the interpolation baseline to
       // it so the next frame never drags a glyph back toward a stale snapshot.
       prevPositions = positionsOf(game);
@@ -1377,23 +1460,39 @@ const syncTimeControls = () => {
     pause.textContent = help.pausesBattle || view.paused ? 'Resume' : 'Pause';
     pause.disabled = help.active || Boolean(game?.outcome) || Boolean(practiceSession && game.practice.status !== 'active');
   }
+  const autoReason = !help.pausesBattle && view.paused ? (view.autoPauseReason ?? null) : null;
   for (const selector of ['#time-pause-status', '#help-pause-status']) {
     const status = document.querySelector(selector);
     if (!status) continue;
     const readingHelp = help.pausesBattle;
-    status.textContent = readingHelp ? 'Paused for help' : view.paused ? 'Paused' : '';
+    status.textContent = readingHelp
+      ? 'Paused for help'
+      : view.paused
+        ? (autoReason ? `Auto-paused: ${autoReason}` : 'Paused')
+        : '';
     status.hidden = selector === '#help-pause-status' ? !readingHelp : !status.textContent;
   }
   for (const step of REALTIME.speedSteps) {
     const button = document.querySelector(`#speed-${step}`);
     if (button) button.setAttribute('aria-pressed', String((view.speed ?? 1) === step));
   }
+  syncAutoPauseUi();
   const rtPaused = Boolean(game?.realtime && !sectorMode() && !game.outcome && (help.pausesBattle || view.paused));
   document.body.classList.toggle('rt-paused', rtPaused);
   const pausedBadge = document.querySelector('#rt-paused-badge');
   if (pausedBadge) {
     pausedBadge.hidden = !rtPaused;
-    pausedBadge.textContent = help.pausesBattle ? 'PAUSED FOR HELP' : 'PAUSED';
+    pausedBadge.textContent = help.pausesBattle
+      ? 'PAUSED FOR HELP'
+      : autoReason
+        ? `AUTO-PAUSED · ${autoReason.toUpperCase()}`
+        : 'PAUSED';
+  }
+  const autoBanner = document.querySelector('#rt-autopause-banner');
+  if (autoBanner) {
+    const showBanner = Boolean(rtPaused && autoReason);
+    autoBanner.hidden = !showBanner;
+    autoBanner.textContent = showBanner ? `Auto-paused: ${autoReason} — press Space or Resume to continue.` : '';
   }
   const focusPause = document.querySelector('[data-focus-pill="pause"]');
   if (focusPause) {
@@ -1416,12 +1515,30 @@ const resetSimClock = () => {
 };
 const setPaused = (paused) => {
   if (help.active || (practiceSession && game.practice.status !== 'active')) return;
-  view = { ...view, paused };
+  view = { ...view, paused, autoPauseReason: null };
   lastFrameReadyKey = null;
   resetSimClock();
   syncTimeControls();
 };
 const setSpeed = (speed) => { view = { ...view, speed }; syncTimeControls(); };
+
+document.querySelector('#autopause-menu')?.addEventListener('change', (event) => {
+  const key = event.target?.dataset?.autopause;
+  if (!key || !AUTO_PAUSE_TRIGGERS.includes(key)) return;
+  autoPausePrefs = { ...autoPausePrefs, [key]: Boolean(event.target.checked) };
+  persistAutoPausePrefs();
+});
+document.addEventListener('click', (event) => {
+  const autoMenu = document.querySelector('#autopause-menu');
+  if (autoMenu?.open && !autoMenu.contains(event.target)) autoMenu.open = false;
+});
+document.addEventListener('keydown', (event) => {
+  const autoMenu = document.querySelector('#autopause-menu');
+  if (event.key === 'Escape' && autoMenu?.open) {
+    autoMenu.open = false;
+    autoMenu.querySelector('summary')?.focus?.({ preventScroll: true });
+  }
+});
 
 const help = createHelpState({
   dialog: document.querySelector('#guide-dialog'),
@@ -1480,7 +1597,7 @@ window.addEventListener('blur', () => {
 // real-time war, while keyboard activation (event.detail === 0) keeps focus.
 document.addEventListener('click', (event) => {
   if (event.detail === 0) return;
-  const button = event.target.closest?.('#time-controls button, .view-toggles button, .panel-hide-btn, #terrain-controls button, #camera-controls button, #theme-toggle, #art-toggle');
+  const button = event.target.closest?.('#time-controls button, #autopause-menu summary, #autopause-menu input, .view-toggles button, .panel-hide-btn, #terrain-controls button, #camera-controls button, #theme-toggle, #art-toggle');
   if (button && !button.closest('dialog')) button.blur();
 });
 
@@ -1828,7 +1945,7 @@ const dispatch = async (action) => {
       return `${ship.name} — ${parts.join(' · ')}`;
     };
     const details = await promptForTarget(
-      action.type === 'transport' ? 'Transporter target' : `${action.type} target`,
+      action.type === 'transport' ? 'Transporter target' : `${capWord(action.type)} target`,
       candidates,
       {
         amount: action.type === 'transport',
@@ -1893,6 +2010,54 @@ const dispatch = async (action) => {
     return;
   }
 
+  // Hold Relay picks a relay node when multiple nodes exist in the sector.
+  if (action.type === 'orders' && action.order?.type === 'relay' && !action.order?.relayId && !action.relayId) {
+    const relays = (game.terrain ?? []).filter((feature) => feature.type === 'relay');
+    if (relays.length > 1) {
+      const ship = getShip(game, action.shipId);
+      const sorted = [...relays].sort((a, b) => (
+        ((game.held?.[a.id] === ship?.faction ? 1 : 0) - (game.held?.[b.id] === ship?.faction ? 1 : 0))
+        || (ship ? distance(ship, a) - distance(ship, b) : 0)
+        || a.id.localeCompare(b.id)
+      ));
+      const details = await promptForTarget(
+        'Hold relay node',
+        sorted,
+        {
+          defaultId: sorted[0].id,
+          formatOption: (relay) => {
+            const holder = game.held?.[relay.id];
+            const distNote = ship ? ` · ${distance(ship, relay).toFixed(0)}u` : '';
+            return `${relay.id} (${relay.x}, ${relay.y})${distNote} — ${holder ? `held by ${holder}` : 'uncontested'}`;
+          },
+        },
+      );
+      if (details) dispatch({ ...action, order: { type: 'relay', relayId: details.targetId } });
+      return;
+    }
+    if (relays.length === 1) {
+      dispatch({ ...action, order: { type: 'relay', relayId: relays[0].id } });
+      return;
+    }
+  }
+
+  // Rally prompts for sector coordinates within 0..gridSize.
+  if (action.type === 'orders' && action.order?.type === 'rally' && !Number.isFinite(Number(action.order?.x))) {
+    const grid = field();
+    const ship = getShip(game, action.shipId);
+    const values = await promptForCoordinates('Rally waypoint', ['X', 'Y'], {
+      clear: true,
+      preview: (x, y) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return `Enter sector coordinates between 0 and ${grid}.`;
+        if (x < 0 || x > grid || y < 0 || y > grid) return `Coordinates must be within 0–${grid}.`;
+        const dist = ship ? ` (${distance(ship, { x, y }).toFixed(1)}u from ${ship.name})` : '';
+        return `Rally ${ship?.name ?? 'ship'} to (${Math.round(x)}, ${Math.round(y)})${dist}.`;
+      },
+    });
+    if (values) dispatch({ ...action, order: { type: 'rally', x: values[0], y: values[1] } });
+    return;
+  }
+
   // Escort, screen, and intercept need a second ship named alongside them.
   if (action.type === 'orders' && TARGETED_ORDERS.includes(action.order?.type) && !action.targetId) {
     const kind = action.order.type;
@@ -1953,10 +2118,9 @@ const dispatch = async (action) => {
     ...view,
     entries: acted || outcome.report ? [] : outcome.messages,
     ...(outcome.report ? { report: outcome.report } : {}),
-    // Orders, refits, stances, helm turns, and shield focus are free actions
-    // issued from the ship menu, so it stays open to issue another; anything that
-    // spends the stardate puts it away.
-    ...(['orders', 'refit', 'stance', 'facing', 'arcFocus'].includes(action.type) ? {} : { contextShipId: null }),
+    // Free bridge actions issued from the ship menu or console leave an open
+    // ship menu in place so another order can follow; turn-spending actions close it.
+    ...(['orders', 'refit', 'stance', 'facing', 'arcFocus', 'drone-mode', 'fleet-signal', 'sensor-ping', 'power'].includes(action.type) ? {} : { contextShipId: null }),
   };
   if (outcome.report || game.outcome) showPanel('report');
   if (game.sound) {
@@ -1968,10 +2132,12 @@ const dispatch = async (action) => {
         tractor: 'tractor',
         'tow-start': 'tractor',
         launch: 'drone',
+        'drone-mode': 'drone',
         facing: 'helm',
         stance: 'stance',
         power: 'reactor',
         scan: 'sensor',
+        'sensor-ping': 'sensor',
       };
       const cue = cueByAction[action.type];
       if (cue) {
@@ -2327,6 +2493,9 @@ if (fleetDrawerBody) {
     onStance: (shipId, stance) => {
       dispatch({ type: 'stance', shipId, stance });
     },
+    onSignal: (signal) => {
+      dispatch({ type: 'fleet-signal', signal });
+    },
     onMacro: (macroId) => {
       executeFleetMacro(macroId);
     },
@@ -2501,14 +2670,14 @@ const LOADOUT_CLASS_ROLES = {
   carrier: 'Drones & boarding',
 };
 
-const loadoutClassBadge = (kind) => {
+const loadoutClassBadgeHtml = (kind) => {
   const tpl = SHIP_TEMPLATES[kind];
   if (!tpl) return '';
   const role = LOADOUT_CLASS_ROLES[kind] ?? tpl.className;
-  const stats = kind === 'carrier'
-    ? `Shd ${tpl.shields} · Crew ${tpl.crew} · Trp ${tpl.systems.transporter}`
-    : `Shd ${tpl.shields} · Eng ${tpl.systems.engines} · Phs ${tpl.systems.phasers}`;
-  return `${role} · ${stats}`;
+  const chips = kind === 'carrier'
+    ? [`Shd ${tpl.shields}`, `Crew ${tpl.crew}`, `Trp ${tpl.systems.transporter}`]
+    : [`Shd ${tpl.shields}`, `Eng ${tpl.systems.engines}`, `Phs ${tpl.systems.phasers}`];
+  return `<span class="stat-chip">${escapeHtml(role)}</span>${chips.map((chip) => ` <span class="stat-sep" aria-hidden="true">·</span> <span class="stat-chip">${escapeHtml(chip)}</span>`).join('')}`;
 };
 
 const setStepperDisabled = (button, disabled, fallbackButton) => {
@@ -2536,8 +2705,12 @@ const renderLoadoutPanel = () => {
     const budget = loadoutDraft.budgets[faction] ?? LOADOUT.budget;
     let row = existingBudgetRows.get(faction);
     if (!row) {
+      const trait = FACTION_TRAITS[faction];
+      const traitHtml = trait
+        ? `<span class="loadout-trait" title="${escapeHtml(trait.summary)}"><span class="trait-pill ${escapeHtml(faction)}">${escapeHtml(trait.name)}</span></span>`
+        : '';
       const tpl = document.createElement('template');
-      tpl.innerHTML = `<div class="loadout-row" data-budget-row="${faction}"><span class="loadout-label ${faction}">${faction} budget</span>`
+      tpl.innerHTML = `<div class="loadout-row" data-budget-row="${faction}"><span class="loadout-label ${faction}">${faction} budget${traitHtml}</span>`
         + `<button type="button" class="secondary tiny" data-budget-faction="${faction}" data-budget-delta="-1" aria-label="Lower ${faction} budget">&minus;</button>`
         + `<b>${budget}</b>`
         + `<button type="button" class="secondary tiny" data-budget-faction="${faction}" data-budget-delta="1" aria-label="Raise ${faction} budget">+</button></div>`;
@@ -2557,12 +2730,12 @@ const renderLoadoutPanel = () => {
   const spent = fleetCost(loadoutDraft.fleet);
   const hulls = fleetHulls(loadoutDraft.fleet);
   if (!fleetRoot.querySelector('[data-class-row="battle-cruiser"]')) {
-    const flagshipRow = `<div class="loadout-row" data-class-row="battle-cruiser"><span class="loadout-label">Battle cruiser <i>flagship · ${LOADOUT.costs['battle-cruiser']} pts</i><span class="loadout-role">${escapeHtml(loadoutClassBadge('battle-cruiser'))}</span></span><b>1</b><span class="loadout-fixed">required</span></div>`;
+    const flagshipRow = `<div class="loadout-row" data-class-row="battle-cruiser"><span class="loadout-label">Battle cruiser <i>flagship · ${LOADOUT.costs['battle-cruiser']} pts</i><span class="loadout-role">${loadoutClassBadgeHtml('battle-cruiser')}</span></span><b>1</b><span class="loadout-fixed">required</span></div>`;
     const rows = LOADOUT.classOrder.filter((kind) => kind !== 'battle-cruiser').map((kind) => {
       const label = LOADOUT_CLASS_LABELS[kind];
       const count = loadoutDraft.fleet[kind] ?? 0;
       const cost = LOADOUT.costs[kind];
-      return `<div class="loadout-row" data-class-row="${kind}"><span class="loadout-label">${label} <i>${cost} pt${cost === 1 ? '' : 's'}</i><span class="loadout-role">${escapeHtml(loadoutClassBadge(kind))}</span></span>`
+      return `<div class="loadout-row" data-class-row="${kind}"><span class="loadout-label">${label} <i>${cost} pt${cost === 1 ? '' : 's'}</i><span class="loadout-role">${loadoutClassBadgeHtml(kind)}</span></span>`
         + `<button type="button" class="secondary tiny" data-loadout-class="${kind}" data-class-delta="-1" aria-label="Fewer ${label}s">&minus;</button>`
         + `<b>${count}</b>`
         + `<button type="button" class="secondary tiny" data-loadout-class="${kind}" data-class-delta="1" aria-label="More ${label}s">+</button></div>`;

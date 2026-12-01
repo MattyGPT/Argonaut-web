@@ -722,3 +722,36 @@ test('clicking inside the flagship mini-schematic or fleet drawer does not trigg
   });
   assert.deepEqual(dispatched, []);
 });
+
+test('Stream 4 keybinding V and console/menu controls dispatch sensor-ping, auto-surplus, drone-mode, and slingshot tow', () => {
+  openDialog = null;
+  openMenu = null;
+  const seen = bind();
+  const target = { matches: () => false };
+  keyHandler({ key: 'v', target, preventDefault() {} });
+  keyHandler({ key: 'V', target, preventDefault() {} });
+  clickHandler({
+    target: {
+      closest: (selector) => (selector === '[data-power-surplus]' ? { dataset: { powerSurplus: 'fleet' } } : null),
+    },
+  });
+  clickHandler({
+    target: {
+      closest: (selector) => (selector === '[data-drone-mode]' ? { dataset: { droneMode: 'scout', droneShip: 'fed-carrier' } } : null),
+    },
+  });
+  clickHandler({
+    target: {
+      closest: (selector) => (selector === '[data-ship-command]'
+        ? { dataset: { shipCommand: 'tow-start', shipTarget: 'fed-cruiser-1', shipSlingshot: 'true' } }
+        : null),
+    },
+  });
+  assert.deepEqual(seen, [
+    { type: 'sensor-ping' },
+    { type: 'sensor-ping' },
+    { type: 'power', autoSurplus: true, fleet: true },
+    { type: 'drone-mode', mode: 'scout', shipId: 'fed-carrier' },
+    { type: 'tow-start', targetId: 'fed-cruiser-1', slingshot: true },
+  ]);
+});

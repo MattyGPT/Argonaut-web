@@ -99,6 +99,15 @@
               <button id="speed-1" class="secondary tiny" type="button" title="Normal time (, and . step the speed)" aria-pressed="true">1×</button>
               <button id="speed-2" class="secondary tiny" type="button" title="Double time" aria-pressed="false">2×</button>
               <button id="speed-4" class="secondary tiny" type="button" title="Quadruple time" aria-pressed="false">4×</button>
+              <details id="autopause-menu" class="autopause-popover">
+                <summary class="autopause-trigger" title="Real-time auto-pause triggers" aria-label="Auto-pause triggers">Auto-pause<span id="autopause-count" class="autopause-count"></span></summary>
+                <div class="autopause-popover-body" role="group" aria-label="Real-time auto-pause triggers">
+                  <label class="display-check"><input type="checkbox" id="autopause-hull-hit" data-autopause="hullHit"> Hull hit</label>
+                  <label class="display-check"><input type="checkbox" id="autopause-enemy-reach" data-autopause="enemyInReach"> Enemy in reach</label>
+                  <label class="display-check"><input type="checkbox" id="autopause-red-alert" data-autopause="redAlert"> Red Alert</label>
+                  <label class="display-check"><input type="checkbox" id="autopause-arrival" data-autopause="arrival"> Arrival</label>
+                </div>
+              </details>
             </span>
             <span id="mapper-readout"></span>
             <span id="turn-readout"></span>
@@ -116,6 +125,7 @@
           <div id="map-field"></div>
           <div id="map-coords" class="map-coords" aria-hidden="true" hidden></div>
           <div id="rt-paused-badge" class="rt-paused-badge" aria-hidden="true" hidden>PAUSED</div>
+          <div id="rt-autopause-banner" class="rt-autopause-banner" role="status" aria-live="polite" hidden></div>
           <div id="terrain-tooltip" class="terrain-tooltip" role="tooltip" hidden></div>
           <div id="ship-menu" aria-label="Ship commands"></div>
           <div id="sensor-card" aria-hidden="true"></div>
@@ -420,7 +430,7 @@
             </button>
             <button type="button" class="mode-card" data-mode-card="reimagined-skirmish" aria-pressed="false">
               <strong>Reimagined Skirmish</strong>
-              <span>200×200 turn-based · fleet orders, terrain &amp; loadout</span>
+              <span>320×320 turn-based · fleet orders, terrain &amp; loadout</span>
             </button>
             <button type="button" class="mode-card" data-mode-card="reimagined-realtime" aria-pressed="false">
               <strong>Reimagined Real-Time</strong>
@@ -453,25 +463,25 @@
               Precision fire — called shots and phaser power
             </label>
             <p class="dialog-note" id="campaign-options-note" hidden>Sector campaigns use standard engagement openings and standard targeting; Tactical sound carries into each campaign engagement.</p>
-            <label>
+            <label class="mode-sync-control mode-sync-ruleset">
               Ruleset
               <select id="ruleset" aria-describedby="ruleset-note">
                 <option value="classic">Classic</option>
                 <option value="reimagined">Reimagined</option>
               </select>
             </label>
-            <p class="dialog-note" id="ruleset-note">Classic preserves the calibrated original game. Reimagined adds fleet orders, scenarios, and a wider battlefield with new combat systems.</p>
+            <p class="dialog-note mode-sync-note" id="ruleset-note">Classic preserves the calibrated original game. Reimagined adds fleet orders, scenarios, and a wider battlefield with new combat systems.</p>
             <p class="dialog-note"><a href="#guide-start">Ruleset and option help</a> · <a href="#guide-precision">Precision fire help</a></p>
             <p class="dialog-note">The same seed and options reproduce the opening position; your orders determine what follows. Starting a new war or campaign replaces the other save.</p>
             <details class="practice-entry"><summary>Practice Reimagined tactics</summary><p class="dialog-note">Small exercises use the real rules and preserve your current war or campaign. Real-time practice begins paused.</p><div id="practice-chooser"></div><button id="operation-start" type="button" class="secondary" title="Launch the isolated Reimagined, turn-based rescue prototype">Rescue prototype (turn-based)</button></details>
           </div>
           <fieldset id="reimagined-options" class="ruleset-options" hidden disabled>
             <legend>Reimagined options</legend>
-            <label class="check">
+            <label class="check mode-sync-control mode-sync-campaign">
               <input id="campaign" type="checkbox">
               Sector campaign — fight across a star map, carrying your fleet between battles
             </label>
-            <label class="check">
+            <label class="check mode-sync-control mode-sync-realtime">
               <input id="realtime" type="checkbox">
               Real-time movement — hulls fly continuously through space between stardates
             </label>
@@ -666,17 +676,20 @@
                 <caption>Reimagined commands and configuration.</caption>
                 <thead><tr><th scope="col">Control / key</th><th scope="col">Use and requirements</th><th scope="col">Turn-based / real time</th></tr></thead>
                 <tbody>
-                  <tr data-guide-command="fleet"><td>Fleet orders <kbd>F</kbd></td><td>Read the fleet's standing orders, prizes, captains, and condition.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="fleet"><td>Fleet orders <kbd>F</kbd></td><td>Open the Fleet Command drawer and inspect standing orders, fleet signals, prizes, captains, and condition.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="fleet-signal"><td>Fleet signals (Fleet drawer)</td><td>Broadcast a radio-gated doctrine signal (Line abreast, General pursuit, Damage control, or Relay surge) assigning standing orders and stances to wingmen in radio contact.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="sensor-ping"><td>Sensor ping <kbd>V</kbd></td><td>Emit a 1-stardate active sensor pulse that widens scanner/mapper reach 1.5× and doubles nebula reveal, while broadcasting your own bearing through cover. Breaks silent running.</td><td>Free / Free</td></tr>
                   <tr data-guide-command="launch"><td>Launch drones <kbd>D</kbd></td><td>Open the command carrier's unspent bay. Other carriers can receive a launch standing order.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="drone-mode"><td>Drone wing mode</td><td>Re-task a friendly carrier's deployed drone wing between Screen, Harass, and Scout from the console or the carrier/drone menu.</td><td>Free / Free</td></tr>
                   <tr data-guide-command="ion"><td>Ion <kbd>I</kbd></td><td>Fire a shield and subsystem suppression beam. Requires an ion emitter and target in range.</td><td>Turn / Cycle</td></tr>
                   <tr data-guide-command="spread"><td>Spread <kbd>T</kbd></td><td>Fire an area torpedo salvo. Requires spread tubes and target in range; nearby allies risk splash.</td><td>Turn / Cycle</td></tr>
                   <tr data-guide-command="disengage"><td>Disengage <kbd>X</kbd></td><td>Burn away from the nearest enemy. Requires engines, an enemy, and freedom from a tractor lock.</td><td>Turn / Free course change</td></tr>
-                  <tr data-guide-command="orders"><td>Friendly hull menu</td><td>Assign a standing order; targeted orders ask for a ward or target.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="tow-start tow-release"><td>Maintain tow / Release tow</td><td>Select an active crewed friendly hull within tractor range and at least 5 units away. Establish one tow, then move both hulls together at reduced speed. Release before docking the passenger, using directed pulls, jumping, or handing conn to autopilot.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="orders"><td>Friendly hull menu / Fleet drawer</td><td>Assign a standing order (Focus, Hold, Withdraw, Hold relay, Rally, Rescue, Recover prize, Escort, Screen, Intercept, Board, or Launch); targeted orders ask for a ship, relay, or waypoint.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="tow-start tow-release"><td>Maintain tow / Tractor slingshot / Release tow</td><td>Select an active crewed friendly hull within tractor range and at least 5 units away. Maintain tow carries both hulls at reduced pull speed; Tractor slingshot adds an operational passenger's working engines to your pull (capped by tug speed). Release before docking, directed pulls, jumping, or autopilot.</td><td>Turn / Cycle</td></tr>
                   <tr data-guide-command="refit"><td>Refit in friendly hull menu</td><td>Choose one refit per hull per battle inside an allied dockyard ring.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="power"><td>Reactor power</td><td>Adjust console sink pips within the current reactor budget.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="stance"><td>Combat stance</td><td>Set Standard, Firing, or Evasive in the console or a friendly hull menu.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="facing arcFocus"><td>Helm and shield focus</td><td>Turn the hull or choose the arc recovered first; also available in friendly hull menus.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="power"><td>Reactor power</td><td>Adjust console sink pips within the current reactor budget, or click Auto-distribute surplus to invest spare reactor and held-relay power across priority sinks.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="stance"><td>Combat stance</td><td>Set Standard, Firing, Evasive, or Silent running in the console, Fleet drawer, or a friendly hull menu. Silent halves detection signature but takes weapons offline and halves shield regeneration.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="facing arcFocus"><td>Helm and shield focus</td><td>Turn the hull (within its builder's turn-rate budget) or choose the arc recovered first; also available in friendly hull menus.</td><td>Free / Free</td></tr>
                 </tbody>
               </table>
             </div>
@@ -717,9 +730,10 @@
           <section id="guide-fleet" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Reimagined fleet command</h3>
             <p id="guide-extended" tabindex="-1">The former fleet-command reference is now part of <a href="#guide-fleet">Reimagined fleet command</a>. Choose Reimagined in New game to use these systems.</p>
-            <h4>Give a standing order</h4>
-            <p>Click a friendly active hull and choose <b>Focus with fleet</b>, <b>Hold position</b>, <b>Withdraw</b>, <b>Escort…</b>, <b>Screen…</b>, or <b>Intercept…</b>. Escort follows a friendly ward; Screen protects one against nearby threats; Intercept pursues a named enemy. Board and Launch drones are available for suitable targets or carriers. Targeted choices ask for the target.</p>
-            <p>Orders are free and persist until changed. In radio contact, the hull acknowledges immediately; out of contact, the result says the order will arrive next stardate. Check <b>Fleet orders</b> (<kbd>F</kbd>) for pending or current orders. Your own hull follows its standing order when autopilot has the conn. Without Xanadu, Withdraw heads toward the fleet rather than a base.</p>
+            <h4>Give a standing order or fleet signal</h4>
+            <p>Click a friendly active hull (or open the <b>Fleet Command</b> drawer with <kbd>F</kbd>) and choose <b>Focus with fleet</b>, <b>Hold position</b>, <b>Withdraw</b>, <b>Hold relay…</b>, <b>Rally…</b>, <b>Rescue</b>, <b>Recover prize</b>, <b>Escort…</b>, <b>Screen…</b>, or <b>Intercept…</b>. Escort follows a friendly ward; Screen protects one against nearby threats; Intercept pursues a named enemy; Hold relay posts the ship inside a chosen relay node; Rally sends it to hold a sector waypoint; Rescue dispatches a tractor-equipped wingman to haul a stranded friendly hull home; Recover prize sends a transporter-equipped ship to board and escort a vacant derelict. Board and Launch drones remain available for suitable targets or carriers. Targeted choices ask for the target, relay, or coordinates.</p>
+            <p>Inside the Fleet Command drawer, radio-gated <b>Fleet signals</b> broadcast a doctrine change across all Federation wingmen currently in radio contact without spending a stardate: <b>Line abreast</b> screens the flagship and escorts support hulls in Standard stance, <b>General pursuit</b> orders focus fire in Firing stance, <b>Damage control</b> withdraws wounded hulls and shifts wingmen to Evasive stance, and <b>Relay surge</b> splits wingmen to capture and hold relay nodes. Holding a relay node also extends instant subspace radio coverage across <span data-guide-constant="TERRAIN.relayRadioRange">80</span> units around the node.</p>
+            <p>Orders are free and persist until changed. In radio contact (directly, via Xanadu, or via a held relay), the hull acknowledges immediately; out of contact, the result says the order will arrive next stardate. Check <b>Fleet orders</b> (<kbd>F</kbd>) for pending or current orders. Your own hull follows its standing order when autopilot has the conn. Without Xanadu, Withdraw heads toward the fleet rather than a base.</p>
             <p>In Reimagined, the <b>Objective</b> strip above the map ranks urgent extraction, deadline, observed-threat, and order notices. Open <b>Fleet order status</b> for details: <b>Standing</b> is the order still in force; <b>Pending replacement</b> has not arrived yet. Rescue and prize progress is a dated report, not a guarantee of the ship's present condition. Ordinary orders show intent and known limitations rather than predicted completion. The strip spends no turn.</p>
             <h4>Repair and refit during a battle</h4>
             <p>Bring an active friendly ship inside an allied Xanadu dockyard ring and let a stardate boundary resolve. Docking gradually recovers shields and crew, and repairs a unit of its worst-damaged subsystem. Confirm recovery in the narrative and condition report. Starbases, drones, and tractor-held ships do not dock. The base must be active, friendly, and have at least <span data-guide-percent="DOCKING.minBaseCondition">50%</span> of its shield capacity; a heavily damaged base cannot provide repairs or refits.</p>
@@ -744,10 +758,19 @@
           <section id="guide-reimagined" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Reimagined tactics</h3>
             <h4>Allocate reactor power</h4>
-            <p>Expand <b>Reactor power</b> in the console. The spent / budget readout limits your allocation across <b>shields, weapons, engines, sensors, and tractor</b>; use each sink's minus and plus pips. Setting power is free and saved. Lower another allocation if the reactor cannot spare the power. Reactor damage reduces the budget; docking and Reactor upgrade can restore or increase it.</p>
+            <p>Expand <b>Reactor power</b> in the console. The spent / budget readout limits your allocation across <b>shields, weapons, engines, sensors, and tractor</b>; use each sink's minus and plus pips. Setting power is free and saved. Lower another allocation if the reactor cannot spare the power. Reactor damage scales sinks proportionally rather than zeroing engines outright; docking and Reactor upgrade can restore or increase the budget. When spare capital reactor capacity or held relay bonuses create unspent surplus, click <b>Auto-distribute surplus</b> to invest it across priority sinks up to the <span data-guide-percent="POWER.overcharge">150%</span> overcharge cap in one click.</p>
             <p>Weapons power scales damage, engines scale movement, sensors scale scanner/mapper/radio/transporter reach, and tractor scales pull. Surplus shield allocation regenerates shields at stardate boundaries. The live effectiveness readout shows the trade you are making; allocating beyond a sink's useful ceiling gives no further benefit.</p>
-            <h4>Use stance, heading, and shield arcs</h4>
-            <p>Expand <b>Combat stance</b>: Standard is neutral; Firing improves your accuracy while making you easier to hit; Evasive protects you at the expense of your accuracy. Stance is free and persistent, and friendly hull menus can set it too.</p>
+            <h4>Use stance, active sensors, heading, and shield arcs</h4>
+            <p>Expand <b>Combat stance</b>: <b>Standard</b> is neutral; <b>Firing</b> improves your accuracy while making you easier to hit; <b>Evasive</b> protects you at the expense of your accuracy; <b>Silent</b> (silent running) halves your detection signature at the cost of taking weapons offline and halving shield regeneration. Stance is free and persistent, and both the Fleet Command drawer and friendly hull menus can set it too.</p>
+            <p><b>Active sensor ping</b> (<kbd>V</kbd>) emits a free 1-stardate sensor pulse from the command console that widens scanner and mapper reach by 1.5× and doubles nebula reveal range, while broadcasting your own bearing through cover and breaking silent running.</p>
+            <h4>Faction signature hardware</h4>
+            <p>In Reimagined wars, each alliance's shipyards build distinct signature hardware into every hull — keyed to the original builder so captured prizes keep their builder's traits:</p>
+            <ul>
+              <li><b>Federation — Modular Bays:</b> dockyard repairs +1 extra subsystem unit per stardate; balanced reactor and 120°/stardate helm.</li>
+              <li><b>Axis — Overdrive Thrusters:</b> 150°/stardate helm turn rate (+30°); reinforced 1.3× fore shield arc and thinner 0.7× aft arc.</li>
+              <li><b>Bloc — Focused Capacitors:</b> halves asteroid cover miss penalty and adds +2 phaser range (32); heavier 90°/stardate helm.</li>
+              <li><b>Cabal — Gravitic Projectors:</b> +5 tractor range (40), +20% tractor pull, and −2 nebula detection signature.</li>
+            </ul>
             <p>Expand <b>Helm and shield focus</b> to turn without moving or prioritize shield recovery. Crewed ships have fore, starboard, aft, and port arcs; the bow is strongest and stern weakest. Aimed primary weapon hits burn the struck arc first, with some overflow bleeding to other arcs and the rest reaching crew and systems. Low shields on an exposed arc can admit damage despite shields elsewhere. Blasts, ion, collisions, rocks, and secondary spread splash distribute damage across arcs. Weapons can fire in every direction; heading affects protection.</p>
             <p>Moving sets your heading, and heading turns at a limited rate per stardate — a flank or an about-face takes time, and mid-turn you expose a quarter arc; the weak aft arrives only with the completed turn. Free Helm turns rotate at the same rate. In turn-based Reimagined, when a maneuver leaves an enemy within your guns' reach, the burn opens a volley window: fire from where the burn left it at a composite miss penalty — evasive pays nothing (weaving on the move is its story), and a firing-stance hull loses its aim bonus on the move — or Pass to hold your fire. With nothing in reach the maneuver ends the stardate exactly as it always has, and firing first ends it too. Shield focus routes regeneration, engine flushes, and docking recovery into the chosen arc first; Auto restores the weakest first. Drones have no shield arcs.</p>
             <p>An aimed volley that lands flares on the shield arc that threw it, so which quarter is taking the fight is visible as it happens rather than only afterwards in the scarring; ion and spread splash reach the frame without favouring a side and so flare nowhere, and a miss flares nowhere because nothing was struck. A destroyed hull leaves a debris field where it fell for the rest of the engagement. Both are presentation: nothing in the rules reads them, and both collapse under reduced-motion like every other impact effect.</p>
@@ -766,7 +789,7 @@
             <p><button type="button" class="secondary tiny" data-practice-start="hold-relay">Practice holding a relay</button></p>
             <h4>Tow, board, and reinforce</h4>
             <p>Choose <b>Direct tow…</b> from an eligible enemy or friendly distress hull's menu to aim your tractor pull at coordinates or another hull. You choose direction, not extra pulling distance. It costs the normal tractor action or real-time cycle. Immovable hulls, broken tractor hardware, and range can prevent the order. A friendly distress hull can also be towed home.</p>
-            <p><b>Maintain tow</b> is available in ordinary Reimagined games and the rescue prototype. Establish it once, then use normal movement: both ships keep their current separation and move at the lower of engine and tractor capacity. In real time they follow your plotted course together. Engines previews both destinations; known hull obstructions or map edges refuse a maneuver, and a newly encountered obstruction stops a real-time course. Both ships remain exposed to weapons, collisions and asteroid strikes. The passenger can defend itself but does not independently maneuver. Loss of the tug, tractor power, friendly ownership, command, or the connection ends the tow with a journal notice. <b>Release tow</b> frees the passenger for movement and docking repairs.</p>
+            <p><b>Maintain tow</b> and <b>Tractor slingshot</b> are available in ordinary Reimagined games and the rescue prototype. Establish Maintain tow once, then use normal movement: both ships keep their current separation and move at the lower of engine and tractor capacity. When towing an operational friendly hull with working, powered engines, choose <b>Tractor slingshot</b> to combine the passenger's own engines with your tractor pull (capped by the tug's drive speed) so fast cruisers or scouts can sling slower artillery hulls across the field. In real time they follow your plotted course together. Engines previews both destinations; known hull obstructions or map edges refuse a maneuver, and a newly encountered obstruction stops a real-time course. Both ships remain exposed to weapons, collisions and asteroid strikes. The passenger can defend itself but does not independently maneuver. Loss of the tug, tractor power, friendly ownership, command, or the connection ends the tow with a journal notice. <b>Release tow</b> frees the passenger for movement and docking repairs.</p>
             <p>In <b>Rescue at the Belt</b>, select Sentinel → <b>Maintain tow</b>, then use Engines or click the map to approach the beacon. <b>Either linked ship entering the ring evacuates both ships together</b>, provided the tow survives combat. Keep the tow attached. Aim for elapsed stardate 16; late recovery remains possible through the final evacuation at 22. For a one-off repositioning pull, choose <b>Single pull toward extraction…</b>: this still requires Sentinel itself to enter the ring. An ordinary tractor pull reels the target toward your ship and can collide with it. A predicted collision with a visible hull requires an explicit acknowledgment; the preview does not predict later enemy moves.</p>
             <p>To delegate in the turn-based prototype, select <b>Bulwark → Rescue Sentinel</b>. That captain approaches, establishes a maintained tow on one turn, then hauls the pair to extraction on subsequent turns. Swift can also rescue, but its smaller tractor makes hauling slower. An unconfigured tug uses balanced reactor power; explicit manual allocations are preserved. The operation panel shows approach, connection, hauling, completion and blockers. Continue commanding Argonaut and advancing turns normally. Replace the tug's order with <b>Hold</b> or <b>Withdraw</b> to cancel; out-of-contact replacements take effect when delivered next stardate. Taking command of the tug releases its delegated link and suspends its order while you command it. Rescue orders currently apply only to this prototype; ordinary Reimagined retains manual maintained towing.</p>
             <p>In the prototype, select <b>Swift → Recover prize</b> to investigate Wayfarer while Bulwark rescues Sentinel. Boarding commits up to 10 crew, leaving at least one aboard the captain’s ship. The prize and captain then withdraw independently under their real engine limits; a small prize crew slows Wayfarer. Capture alone is not recovery: the prize must enter the beacon before final evacuation. Progress continues after the boarding captain evacuates. Replacing the captain’s order does not undo the crew transfer or stop Wayfarer; select the prize to change its own orders. Damaged or unpowered prize engines need repair or a manual tow. Keep Argonaut outside the beacon until the other tasks finish if you want to avoid taking command of a still-withdrawing ship.</p>
@@ -775,7 +798,7 @@
             <p><button type="button" class="secondary tiny" data-practice-start="tow-position">Practice towing</button> <button type="button" class="secondary tiny" data-practice-start="disable-capture">Practice taking a prize</button></p>
             <h4>Use new hulls and weapons</h4>
             <p>Interceptors favor speed; artillery favors powerful long-range fire; carriers provide crew, towing, and a drone bay. Hardware determines which weapons appear. <b>Ion</b> (<kbd>I</kbd>) consumes shields and burns subsystem units without killing crew; a disabled hull may become a prize. <b>Spread</b> (<kbd>T</kbd>) hits its primary target and splashes nearby hulls with damage decreasing by distance. The shooter is spared, but its allies are not. A missed salvo produces no splash. In real time, spread damage waits for the ballistic impact.</p>
-            <p>Flying a carrier, <b>Launch drones</b> (<kbd>D</kbd>) spends an action or cycle to release its wing. A carrier's Launch drones standing order waits until an enemy closes. The wing escorts its carrier and engages threats; you can give drones standing orders. Drones are uncrewed, unboardable, and excluded from victory counts. They can fight after losing the carrier, but go dark when their alliance has no crewed hull left.</p>
+            <p>Flying a carrier, <b>Launch drones</b> (<kbd>D</kbd>) spends an action or cycle to release its wing. A carrier's Launch drones standing order waits until an enemy closes. Once deployed, re-task the carrier's live wing for free between <b>Screen</b> (escort the carrier), <b>Harass</b> (disrupt an enemy flank), and <b>Scout</b> (push ahead into fog and nebulae to spot contacts) from the command console or the carrier/drone menu. You can also give individual drones standing orders. Drones are uncrewed, unboardable, and excluded from victory counts. They can fight after losing the carrier, but go dark when their alliance has no crewed hull left.</p>
             <p>A carrier launches one complement during a battle; the battle dockyard cannot refill it. A captured carrier brings its existing wing. Campaign dockyards can sell a bay rebuild <em>between battles</em>.</p>
             <h4>Respond to encounters</h4>
             <p>Derelicts offer vacant frames to board. A friendly distress hull can be towed toward home or helped by transferring crew; remember that a tractor-held hull cannot receive docking recovery. Leave it too long and its crew abandons it. Neutral merchants avoid warships and depart after a limited visit. They do not count toward victory or relay control; a transporter party can seize one as a prize.</p>
@@ -789,7 +812,7 @@
           <section id="guide-realtime" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Real-time play — Reimagined</h3>
             <h4>Pause, plan, and resume</h4>
-            <p>Use <b>Pause / Resume</b> above the map, or <kbd>Space</kbd> while focus is away from controls. Commands remain available while paused, subject to readiness. Use the speed buttons or <kbd>,</kbd> / <kbd>.</kbd> to change pacing; speed changes how quickly simulation time passes, not weapon damage.</p>
+            <p>Use <b>Pause / Resume</b> above the map, or <kbd>Space</kbd> while focus is away from controls. Commands remain available while paused, subject to readiness. Use the speed buttons or <kbd>,</kbd> / <kbd>.</kbd> to change pacing; speed changes how quickly simulation time passes, not weapon damage. Open <b>Auto-pause</b> beside the speed buttons to toggle local client-side pauses on <b>Hull hit</b>, <b>Enemy in reach</b>, <b>Red Alert</b>, or <b>Arrival</b>.</p>
             <p>Opening the user guide suspends a live real-time battle with <b>Paused for help</b>. Close or <kbd>Escape</kbd> returns you to the controls with the battle still paused. Press <b>Resume</b> when ready. Gameplay shortcuts remain inactive while the guide owns focus.</p>
             <h4>Plotting is different from arriving</h4>
             <p>An engine order sets a destination; the drive flies there continuously at its current engine effectiveness. You can replace the course freely, even while paused. <b>Hold position</b> (<kbd>P</kbd>) clears it. <b>Disengage</b> plots a burn away from the nearest threat. The cyan ring shows one stardate's engine reach; it does not limit a distant destination.</p>

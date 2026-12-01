@@ -42,6 +42,8 @@ const keys = Object.freeze({
   T: 'spread',
   x: 'disengage',
   X: 'disengage',
+  v: 'sensor-ping',
+  V: 'sensor-ping',
   p: 'pass',
   P: 'pass',
   f: 'fleet',
@@ -136,12 +138,39 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
       dispatch({ type: 'arcFocus', arc: shipArcButton.dataset.shipArcFocus || null, shipId: shipArcButton.dataset.arcFocusShip });
       return;
     }
+    // Carrier drone wing mode buttons live in the console and ship menu (Stream 4).
+    const droneModeButton = event.target.closest('[data-drone-mode]');
+    if (droneModeButton) {
+      if (droneModeButton.disabled) return;
+      dispatch({
+        type: 'drone-mode',
+        mode: droneModeButton.dataset.droneMode,
+        ...(droneModeButton.dataset.droneShip ? { shipId: droneModeButton.dataset.droneShip } : {}),
+      });
+      return;
+    }
     // Ship-menu commands carry the hull they were opened for, so they skip the
     // target prompt the console buttons need.
     const menuCommand = event.target.closest('[data-ship-command]');
     if (menuCommand) {
       if (menuCommand.disabled || menuCommand.getAttribute?.('aria-disabled') === 'true') return;
-      dispatch({ type: menuCommand.dataset.shipCommand, targetId: menuCommand.dataset.shipTarget });
+      dispatch({
+        type: menuCommand.dataset.shipCommand,
+        targetId: menuCommand.dataset.shipTarget,
+        ...(menuCommand.dataset.shipSlingshot === 'true' ? { slingshot: true } : {}),
+      });
+      return;
+    }
+    // One-click reactor/relay surplus auto-distribution (Stream 4).
+    const surplusButton = event.target.closest('[data-power-surplus]');
+    if (surplusButton) {
+      if (surplusButton.disabled) return;
+      dispatch({
+        type: 'power',
+        autoSurplus: true,
+        fleet: surplusButton.dataset.powerSurplus !== 'ship',
+        ...(surplusButton.dataset.powerShip ? { shipId: surplusButton.dataset.powerShip } : {}),
+      });
       return;
     }
     // Reactor power pips live in the console and nudge one sink by a delta. Setting
