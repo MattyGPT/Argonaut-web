@@ -399,3 +399,83 @@ test('extraction, rescue and command transfer facts survive journal projection a
   finishOperation(game, 'withdrawal', { onRecords: (batch) => { endRecords = batch; } });
   assert.equal(endRecords.filter((record) => record.kind === 'operation-resolved').length, 1);
 });
+
+
+// --- Stream 5: Contested Recovery & Break the Blockade Operation Templates ---
+
+test('Contested Recovery operation spawns vacant derelict, resolves boarding/extraction and loss cleanly', () => {
+  const a = createOperationGame({ seed: 'rec-1', template: 'recovery', battleId: 'op-rec-test' });
+  const b = createOperationGame({ seed: 'rec-1', template: 'recovery', battleId: 'op-rec-test' });
+  assert.deepEqual(a, b);
+  assert.equal(a.operation.id, 'contested-recovery');
+  assert.equal(a.operation.deadline, 18);
+  assert.equal(a.operation.withdrawalDeadline, 24);
+  const derelict = getShip(a, 'op-derelict');
+  assert.equal(derelict.status, 'vacant');
+  assert.equal(derelict.crew, 0);
+  assert.equal(validOperationSave({ version: 1, game: a, resume: { game: null, view: {} } }), true);
+
+  // Vacant derelict at boundary 1 is NOT marked lost (must survive destruction to be contested).
+  const tick1 = resolveOperationBoundary(a);
+  assert.equal(tick1.operation.primary, 'pending');
+
+  // Board derelict and move to extraction beacon -> secured + prizeRecovered!
+  let game = edit(a, 'op-command', { x: derelict.x - 10, y: derelict.y });
+  game = command(game, { type: 'transport', targetId: 'op-derelict', amount: 20 });
+  assert.equal(getShip(game, 'op-derelict').faction, 'Federation');
+  game = edit(game, 'op-derelict', { x: game.operation.exit.x, y: game.operation.exit.y });
+  game = resolveOperationBoundary({ ...game, turn: game.turn + 1 });
+  assert.equal(game.operation.primary, 'secured');
+  const done = finishOperation(game);
+  assert.equal(done.operation.result.primary, 'success');
+  assert.equal(done.operation.result.prizeRecovered, true);
+  assert.match(operationResultExplanation(done), /Sovereign.*recovered/);
+
+  // Destroying Sovereign fails primary objective.
+  const destroyed = resolveOperationBoundary(edit(a, 'op-derelict', { status: 'destroyed', crew: 0 }));
+  assert.equal(destroyed.operation.primary, 'lost');
+  assert.match(operationResultExplanation(finishOperation(destroyed)), /Sovereign was destroyed/);
+});
+
+test('Break the Blockade operation pits western convoy against central cordon and eastern beacon', () => {
+  const a = createOperationGame({ seed: 'blk-1', template: 'blockade', battleId: 'op-blk-test' });
+  const b = createOperationGame({ seed: 'blk-1', template: 'blockade', battleId: 'op-blk-test' });
+  assert.deepEqual(a, b);
+  assert.equal(a.operation.id, 'break-the-blockade');
+  assert.equal(a.operation.exit.x, 282);
+  assert.equal(validOperationSave({ version: 1, game: a, resume: { game: null, view: {} } }), true);
+  const convoy = getShip(a, 'op-convoy');
+  assert.equal(convoy.name, 'Halcyon');
+  assert.equal(convoy.faction, 'Federation');
+  assert.ok(a.ships.filter((s) => s.faction !== 'Federation').length >= 3, 'fortified enemy cordon spans the center');
+
+  // Reaching eastern extraction beacon secures the blockade breakthrough.
+  let game = edit(a, 'op-convoy', { x: a.operation.exit.x, y: a.operation.exit.y });
+  game = resolveOperationBoundary(game);
+  assert.equal(game.operation.primary, 'secured');
+  const won = finishOperation(game);
+  assert.equal(won.operation.result.primary, 'success');
+  assert.match(operationResultExplanation(won), /Halcyon punched across the cordon/);
+
+  // Losing Halcyon fails the blockade run.
+  const lost = resolveOperationBoundary(edit(a, 'op-convoy', { status: 'destroyed', crew: 0 }));
+  assert.equal(lost.operation.primary, 'lost');
+  assert.match(operationResultExplanation(finishOperation(lost)), /Halcyon was destroyed/);
+});
+
+test('createOperationGame accepts campaign veterans and preserves persistent identities across templates', () => {
+  const veterans = [
+    { id: 'vet-fed-flagship', campaignShipId: 'hull-1', name: 'Argo', kind: 'battle-cruiser', shields: 140, crew: 150, systems: { engines: 5, phasers: 5, photons: 3, tractor: 3, scanner: 4, mapper: 3, transporter: 3, radio: 2, reactor: 5 }, captain: 'Jason', kills: 3, specialization: 'gunnery' },
+    { id: 'vet-fed-cruiser-1', campaignShipId: 'hull-2', name: 'Bonhomme', kind: 'cruiser', shields: 110, crew: 120, systems: { engines: 4, phasers: 4, photons: 2, tractor: 2, scanner: 3, mapper: 2, transporter: 2, radio: 1, reactor: 4 }, captain: 'Vess', kills: 0 },
+  ];
+  for (const template of ['rescue', 'recovery', 'blockade']) {
+    const game = createOperationGame({ seed: `vet-${template}`, template, enemyFaction: 'Axis', veterans, battleId: `vet-op-${template}` });
+    const flag = getShip(game, 'vet-fed-flagship');
+    assert.ok(flag);
+    assert.equal(flag.campaignShipId, 'hull-1');
+    assert.equal(flag.shields, 140);
+    assert.equal(flag.specialization, 'gunnery');
+    assert.equal(game.playerShipId, 'vet-fed-flagship');
+    assert.ok(game.ships.every((ship) => distance(ship, game.operation.exit) > game.operation.exit.radius));
+  }
+});

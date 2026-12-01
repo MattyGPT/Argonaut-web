@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 
 const root = new URL('../assets/terrain/', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', root)));
-const sizes = { nebula: 256, asteroids: 128, 'ion-storm': 256, beacon: 64 };
+const sizes = { nebula: 256, asteroids: 128, 'ion-storm': 256, beacon: 64, relay: 128 };
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 for (const asset of manifest.assets) {
   const name = asset.file.replace(/-v\d+\.png$/, '');

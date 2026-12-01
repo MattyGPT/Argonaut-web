@@ -37,6 +37,8 @@
  * rather than guessing.
  */
 import { formatJournalEvent, projectJournalRecord } from './battle-journal.js';
+import { detectMemorableMoments } from '../game/moments.js';
+import { encodeChallenge, scoreWar } from '../game/challenges.js';
 
 export const CHRONICLE_VERSION = 1;
 
@@ -47,12 +49,81 @@ export const CHRONICLE_VERSION = 1;
  * chronicle never silently claims to cover the whole war.
  */
 export const CHRONICLE_ENTRY_LIMIT = 400;
+export const CHRONICLE_MOMENT_RECORD_LIMIT = 400;
 
 /** The only kinds the tier-D ruling declassifies. */
 export const DECLASSIFIED_KINDS = Object.freeze(['destruction', 'vacancy']);
 
 /** The label the ruling requires: it says where the attribution came from. */
 export const DECLASSIFIED_FRAME = 'Compiled from the fleet\'s returns after the fighting; these attributions were not known to the flagship during the war.';
+
+const MOMENT_KINDS_TRACKED = new Set([
+  'tractor-lock', 'collision', 'capture', 'rescue-completed',
+  'docking', 'crew-transfer', 'ace', 'self-destruct', 'destruction', 'vacancy',
+]);
+
+const compactSnapshot = (ship) => (ship && typeof ship === 'object' ? {
+  ...(ship.id ? { id: ship.id } : {}),
+  ...(typeof ship.name === 'string' ? { name: ship.name } : {}),
+  ...(typeof ship.faction === 'string' ? { faction: ship.faction } : {}),
+  ...(typeof ship.className === 'string' ? { className: ship.className } : {}),
+  ...(typeof ship.captain === 'string' ? { captain: ship.captain } : {}),
+} : null);
+
+const compactPayload = (payload) => {
+  if (!payload || typeof payload !== 'object') return {};
+  const out = {};
+  for (const key of ['cause', 'distressTow', 'pull', 'destroyedId', 'survivorId', 'damage', 'fromFaction', 'toFaction', 'placed', 'timing', 'kills', 'blastRadius']) {
+    if (payload[key] !== undefined) out[key] = payload[key];
+  }
+  if (payload.destination && Number.isFinite(payload.destination.x) && Number.isFinite(payload.destination.y)) {
+    out.destination = { x: payload.destination.x, y: payload.destination.y };
+  }
+  if (payload.consequences && typeof payload.consequences === 'object') {
+    const c = {};
+    if (payload.consequences.before?.status !== undefined) c.before = { status: payload.consequences.before.status };
+    if (payload.consequences.after && typeof payload.consequences.after === 'object') {
+      const after = {};
+      if (Number.isFinite(payload.consequences.after.shields)) after.shields = payload.consequences.after.shields;
+      if (payload.consequences.after.status !== undefined) after.status = payload.consequences.after.status;
+      if (Object.keys(after).length) c.after = after;
+    }
+    if (Number.isFinite(payload.consequences.delta?.shields)) c.delta = { shields: payload.consequences.delta.shields };
+    if (Object.keys(c).length) out.consequences = c;
+  }
+  return out;
+};
+
+const compactKnowledge = (k) => {
+  if (!k || typeof k !== 'object') return undefined;
+  const part = (p) => (p && typeof p === 'object' ? {
+    ...(p.own ? { own: true } : {}),
+    ...(p.visible ? { visible: true } : {}),
+    ...(p.friendly ? { friendly: true } : {}),
+    ...(p.radioContact ? { radioContact: true } : {}),
+  } : undefined);
+  return {
+    ...(k.spectator ? { spectator: true } : {}),
+    ...(k.ownAction ? { ownAction: true } : {}),
+    ...(k.globalTerminal ? { globalTerminal: true } : {}),
+    ...(k.observerActive === false ? { observerActive: false } : {}),
+    ...(Number.isFinite(Number(k.radioIntegrity)) ? { radioIntegrity: Number(k.radioIntegrity) } : {}),
+    ...(k.actor ? { actor: part(k.actor) } : {}),
+    ...(k.target ? { target: part(k.target) } : {}),
+  };
+};
+
+const compactMomentRecord = (raw) => ({
+  kind: raw.kind,
+  simTime: Number(raw.simTime) || 0,
+  ...(raw.actionId ? { actionId: raw.actionId } : {}),
+  ...(raw.actorId ?? raw.actor?.id ? { actorId: raw.actorId ?? raw.actor?.id } : {}),
+  ...(raw.targetId ?? raw.target?.id ? { targetId: raw.targetId ?? raw.target?.id } : {}),
+  ...(raw.actor ? { actor: compactSnapshot(raw.actor) } : {}),
+  ...(raw.target ? { target: compactSnapshot(raw.target) } : {}),
+  payload: compactPayload(raw.payload),
+  ...(raw.knowledge ? { knowledge: compactKnowledge(raw.knowledge) } : {}),
+});
 
 export const createChronicle = ({ seed = null, battleId = null, rulesRevision = null } = {}) => ({
   version: CHRONICLE_VERSION,
@@ -61,6 +132,7 @@ export const createChronicle = ({ seed = null, battleId = null, rulesRevision = 
   rulesRevision,
   entries: [],
   casualties: [],
+  momentRecords: [],
   observed: 0,
   dropped: 0,
 });
@@ -78,12 +150,35 @@ export const recordChronicle = (chronicle, rawRecords) => {
   if (!chronicle || !Array.isArray(rawRecords) || !rawRecords.length) return chronicle;
   const entries = [...chronicle.entries];
   const casualties = [...chronicle.casualties];
+  const momentRecords = [...(chronicle.momentRecords ?? [])];
+  const lowShieldShips = new Set();
+  for (const prev of momentRecords) {
+    const after = prev?.payload?.consequences?.after?.shields;
+    if (prev?.targetId && Number.isFinite(after)) {
+      if (after <= 50) lowShieldShips.add(prev.targetId);
+      else lowShieldShips.delete(prev.targetId);
+    }
+  }
   let { observed, dropped } = chronicle;
 
   for (const raw of rawRecords) {
     if (!raw || typeof raw.kind !== 'string') continue;
     observed += 1;
     const terminal = raw.knowledge?.globalTerminal === true;
+
+    // Retain compact moment-relevant facts for L2 Memorable Moments detection.
+    const afterShields = raw.payload?.consequences?.after?.shields;
+    const targetId = raw.targetId ?? raw.target?.id ?? null;
+    const keepForMoments = MOMENT_KINDS_TRACKED.has(raw.kind)
+      || (raw.kind === 'damage' && raw.payload?.cause === 'asteroids')
+      || (Number.isFinite(afterShields) && targetId && (afterShields <= 50 || lowShieldShips.has(targetId)));
+    if (keepForMoments) {
+      momentRecords.push(compactMomentRecord(raw));
+      if (targetId && Number.isFinite(afterShields)) {
+        if (afterShields <= 50) lowShieldShips.add(targetId);
+        else lowShieldShips.delete(targetId);
+      }
+    }
 
     // The casualty roll is built from the RAW record, which is the only place the
     // killer survives when the flagship never saw the shot.
@@ -118,10 +213,14 @@ export const recordChronicle = (chronicle, rawRecords) => {
 
   const overflow = entries.length - CHRONICLE_ENTRY_LIMIT;
   const kept = overflow > 0 ? entries.slice(overflow) : entries;
+  const keptMoments = momentRecords.length > CHRONICLE_MOMENT_RECORD_LIMIT
+    ? momentRecords.slice(momentRecords.length - CHRONICLE_MOMENT_RECORD_LIMIT)
+    : momentRecords;
   return {
     ...chronicle,
     entries: kept,
     casualties,
+    momentRecords: keptMoments,
     observed,
     dropped: dropped + (overflow > 0 ? overflow : 0),
   };
@@ -158,7 +257,7 @@ export const casualtyLines = (chronicle) => (chronicle?.casualties ?? []).map((e
  * `reportFor(game, 'battle-report')`, passed in by the caller so this module stays
  * free of `ui/render.js`.
  */
-export const composeChronicle = (chronicle, { game = null, coda = null } = {}) => {
+export const composeChronicle = (chronicle, { game = null, coda = null, declassify = undefined } = {}) => {
   const complete = chronicleComplete(chronicle);
   const sections = [];
 
@@ -170,6 +269,24 @@ export const composeChronicle = (chronicle, { game = null, coda = null } = {}) =
       `The casualty roll is declassified: ${DECLASSIFIED_FRAME}`,
       'The fleet return at the foot is reproduced as issued and is not filtered.',
     ],
+  });
+
+  const allowDeclassify = declassify ?? Boolean(game?.outcome);
+  const moments = detectMemorableMoments(chronicle?.momentRecords ?? [], game, { declassify: allowDeclassify });
+  const hasDeclassifiedMoment = moments.some((moment) => moment.declassified);
+  const momentFrame = allowDeclassify
+    ? (hasDeclassifiedMoment
+      ? 'Observed tactical highlights from this war; entries marked [Declassified] were compiled from the fleet\'s returns after the fighting.'
+      : 'Observed tactical highlights recorded during this war.')
+    : 'Filtered to tactical highlights observed by the flagship under sensor and radio rules; hidden fog-of-war actions are omitted.';
+  sections.push({
+    id: 'moments',
+    heading: 'Memorable moments',
+    frame: momentFrame,
+    moments,
+    lines: moments.length
+      ? moments.map((moment) => `Stardate ${moment.turn} — ${moment.headline}. ${moment.detail}${moment.declassified ? ' [Declassified]' : ''}`)
+      : ['No standout tactical highlights recorded yet.'],
   });
 
   sections.push({
@@ -196,14 +313,31 @@ export const composeChronicle = (chronicle, { game = null, coda = null } = {}) =
   // omniscient fleet return since round 21: filtering it would regress a shipped
   // surface, and leaving it unlabelled is what would make a filtered chronicle look
   // broken. So it is labelled.
+  const pluralizeCodaLine = (line) => (typeof line === 'string'
+    ? line
+      .replace(/\b1 credited kills\b/g, '1 credited kill')
+      .replace(/\b1 kills\b/g, '1 kill')
+      .replace(/\b1 volleys\b/g, '1 volley')
+      .replace(/\b1 hulls\b/g, '1 hull')
+      .replace(/\b1 stardates\b/g, '1 stardate')
+    : line);
+
   if (Array.isArray(coda?.lines) && coda.lines.length) {
     sections.push({
       id: 'coda',
       heading: typeof coda.title === 'string' && coda.title ? coda.title : 'Fleet return',
       frame: 'Reproduced as issued. This is a consolidated fleet return, not a sensor report, and is not filtered to the flagship.',
-      lines: coda.lines,
+      lines: coda.lines.map(pluralizeCodaLine),
     });
   }
+
+  const score = game?.outcome
+    ? scoreWar(game, {
+      battleId: chronicle?.battleId ?? game.battleRecordState?.battleId ?? null,
+      ...(chronicle?.rulesRevision ? { rulesRevision: chronicle.rulesRevision } : {}),
+    })
+    : null;
+  const challengeCode = score?.challengeCode ?? (game ? encodeChallenge(game) : null);
 
   return {
     war: {
@@ -220,6 +354,9 @@ export const composeChronicle = (chronicle, { game = null, coda = null } = {}) =
     },
     observed: chronicle?.observed ?? 0,
     complete,
+    moments,
+    score,
+    challengeCode,
     sections,
   };
 };
@@ -233,6 +370,9 @@ export const chronicleText = (composed) => {
     `Ruleset: ${composed.war.ruleset}`,
     composed.war.stardate ? `Stardate reached: ${composed.war.stardate}` : null,
     composed.war.outcome ? `Outcome: ${composed.war.outcome}` : null,
+    composed.score
+      ? `Grade: ${composed.score.grade} (${composed.score.score} pts) · Challenge: ${composed.score.challengeCode} · Checksum: ${composed.score.checksum}`
+      : composed.challengeCode ? `Challenge: ${composed.challengeCode}` : null,
     composed.complete ? null : 'Note: this account is incomplete; earlier entries exceeded its limit.',
   ].filter(Boolean);
   const body = composed.sections.map((section) => [
@@ -254,6 +394,9 @@ const validEntry = (entry) => Boolean(entry) && typeof entry === 'object'
   && typeof entry.kind === 'string' && typeof entry.line === 'string'
   && Number.isSafeInteger(entry.seq) && entry.seq >= 1;
 
+const validMomentRecord = (entry) => Boolean(entry) && typeof entry === 'object'
+  && typeof entry.kind === 'string';
+
 /**
  * Restore a stored chronicle, or start a fresh one. Rejected whole — never merged or
  * partially repaired — unless the version and the war it belongs to both match,
@@ -266,11 +409,13 @@ export const restoreChronicle = (saved, { seed = null, battleId = null, rulesRev
   if (saved.seed !== seed || saved.battleId !== battleId) return fresh;
   if (!Array.isArray(saved.entries) || !Array.isArray(saved.casualties)) return fresh;
   if (!saved.entries.every(validEntry) || !saved.casualties.every(validCasualty)) return fresh;
+  if (saved.momentRecords !== undefined && (!Array.isArray(saved.momentRecords) || !saved.momentRecords.every(validMomentRecord))) return fresh;
   const count = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
   return {
     ...fresh,
     entries: saved.entries.map((entry) => ({ ...entry })),
     casualties: saved.casualties.map((entry) => ({ ...entry })),
+    momentRecords: Array.isArray(saved.momentRecords) ? saved.momentRecords.map((entry) => ({ ...entry })) : [],
     observed: count(saved.observed),
     dropped: count(saved.dropped),
   };

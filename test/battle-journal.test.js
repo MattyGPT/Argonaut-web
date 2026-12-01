@@ -313,3 +313,35 @@ test('delayed facts retain launcher attribution without restamping launch coordi
   assert.equal(journal.events[1].actor.x, 10, 'launch retains its correctly timed sighting');
   assert.deepEqual(restoreJournal(JSON.parse(JSON.stringify(journal)), 'battle'), journal);
 });
+
+test('real-time fractional move vectors round to one decimal place in journal prose', () => {
+  let journal = createJournal('battle');
+  journal = appendRecords(journal, [
+    own(1, 'action', {
+      command: 'move',
+      request: { dx: 7.454358918273645, dy: -0.00000000123456 },
+    }),
+  ]);
+  const view = journalView(journal);
+  assert.equal(view.recentCommands.length, 1);
+  assert.match(view.recentCommands[0].summary, /7\.5, 0/);
+  assert.doesNotMatch(view.recentCommands[0].summary, /7\.454|-0/);
+});
+
+test('standalone defeat cards in battle developments do not duplicate defeat text in summary', () => {
+  let journal = createJournal('battle');
+  journal = appendRecords(journal, [record(1, 'surrender', {
+    actionId: null,
+    actor: null,
+    source: 'fleet-ai',
+    knowledge: knowledge({ ownAction: false, actor: null, globalTerminal: true }),
+    payload: { result: 'surrendered' },
+  })]);
+  const view = journalView(journal);
+  assert.equal(view.battleDevelopments.length, 1);
+  assert.equal(view.battleDevelopments[0].defeats.length, 1);
+  assert.equal(view.battleDevelopments[0].summary, 'Orion surrendered.');
+  const html = journalCardsHtml(view.battleDevelopments, 'development');
+  assert.match(html, /class="journal-defeat"/);
+  assert.doesNotMatch(html, /class="journal-summary"/);
+});

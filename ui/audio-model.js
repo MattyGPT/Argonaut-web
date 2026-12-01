@@ -56,6 +56,18 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const unit = (value) => clamp(Number(value) || 0, 0, 1);
 
 /**
+ * Horizontal stereo pan (-1..1) for a world point inside the current camera
+ * window, so left and right in the ears match left and right on the map.
+ * Returns 0 (centred) whenever either the point or the window is absent.
+ */
+export const spatialPan = (point, win = null) => {
+  const x = Number(point?.x);
+  const span = win && (win.width ?? win.size) > 0 ? (win.width ?? win.size) : null;
+  if (!Number.isFinite(x) || !span || !Number.isFinite(win?.minX)) return 0;
+  return clamp((2 * (x - win.minX)) / span - 1, -1, 1);
+};
+
+/**
  * Validate a stored audio preference. Device-level and deliberately NOT a save
  * field: volumes follow the theme and ship-art precedent, so they live in
  * localStorage and never enter game state or a save envelope.
@@ -173,8 +185,7 @@ export const stormStaticModel = (game, listener, win = null) => {
   const zone = ionStormZone(game, listener);
   if (!zone || !listener) return { present: false, zone: null, pan: 0, gain: 0, radius: null };
   const storm = containingStorm(game, listener);
-  const span = win && win.width > 0 ? win.width : null;
-  const pan = storm && span ? clamp((2 * (storm.x - win.minX)) / span - 1, -1, 1) : 0;
+  const pan = storm ? spatialPan(storm, win) : 0;
   return {
     present: true,
     zone,
@@ -199,8 +210,12 @@ export const stormStaticModel = (game, listener, win = null) => {
  *
  * Internal damage takes precedence because it is the worst news in the record:
  * a subsystem knocked out or crew lost outranks a shield burn.
+ *
+ * Optional `{ point, win }` computes a screen-relative stereo pan for exterior
+ * shield hits; internal hits always stay centred (`pan: 0`) because the damage
+ * is happening inside the hull you are standing in.
  */
-export const impactVoiceModel = (record, ownShipId) => {
+export const impactVoiceModel = (record, ownShipId, options = null) => {
   if (record?.kind !== 'damage' || !ownShipId) return null;
   if (record.targetId !== ownShipId) return null;
   const payload = record.payload ?? {};
@@ -220,6 +235,9 @@ export const impactVoiceModel = (record, ownShipId) => {
     : arc && arcLoss > 0 ? 'arc'
       : arc ? 'breached'
         : 'shield';
+  const pan = voice === 'internal'
+    ? 0
+    : options?.point && options?.win ? spatialPan(options.point, options.win) : 0;
   return {
     voice,
     arc,
@@ -232,6 +250,7 @@ export const impactVoiceModel = (record, ownShipId) => {
     // Internal damage is duller and closer: a low band, no stereo spread, because
     // it is happening inside the hull the player is standing in.
     cutoff: voice === 'internal' ? 700 : voice === 'arc' ? 2600 : 1500,
+    pan,
   };
 };
 
@@ -248,6 +267,22 @@ export const regenCueModel = (record, ownShipId) => {
   const shields = Number(payload.shields) || 0;
   if (shields <= 0) return null;
   return { voice: 'regen', shields };
+};
+
+/**
+ * The dockyard repair cue: fired when a starbase yard restores shields, crew,
+ * or subsystems on the player's own hull. Distinct from reactor regeneration.
+ */
+export const dockyardCueModel = (record, ownShipId) => {
+  if (record?.kind !== 'repair' || record.actorId !== ownShipId) return null;
+  const payload = record.payload ?? {};
+  if (payload.cause !== 'dockyard') return null;
+  const shields = Math.max(0, Number(payload.shields) || 0);
+  const crew = Math.max(0, Number(payload.crew) || 0);
+  const systems = Object.values(payload.systems ?? {})
+    .reduce((sum, value) => sum + Math.max(0, Number(value) || 0), 0);
+  if (shields <= 0 && crew <= 0 && systems <= 0) return null;
+  return { voice: 'dockyard', shields, crew, systems };
 };
 
 /** One line of prose per audible subsystem, for the panel and the live region. */

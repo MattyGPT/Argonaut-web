@@ -1,16 +1,17 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, distance, getShip, normalizeFleetSpec } from '../game/state.js';
+import { createGame, defaultLoadout, distance, getShip, normalizeFleetSpec } from '../game/state.js';
 import { applyPlayerAction, sensorSweep } from '../game/actions.js';
 import { enableBattleRecords, stripBattleRecordMetadata } from '../game/battle-records.js';
 import { resolveComputerTurns, stepContinuum } from '../game/turns.js';
 import { createActionLog, recordAction, recordSweep } from '../game/action-log.js';
+import { createCampaign, startNodeBattle } from '../game/campaign.js';
 import {
   REPLAY_STEP_BUDGET, REPLAY_VERSION, advanceReplay, createReplayArtifact, decodeReplay,
   encodeReplay, openReplay, replayCompatibility, replayDivergence, replayDone,
-  replayEngine, replayLoadoutIsDefault, replayOptionsFromGame, replayProgress,
-  replayWar, seekReplay,
+  replayEngine, replayLoadoutFaithful, replayLoadoutIsDefault, replayOptionsFromGame,
+  replayProgress, replayWar, seekReplay,
 } from '../game/replay.js';
 import { RULES_REVISION } from '../game/constants.js';
 
@@ -177,35 +178,158 @@ test('an entry the war can never reach does not hang the driver', () => {
   assert.ok(REPLAY_STEP_BUDGET >= 100000, 'the budget is large enough for a real war');
 });
 
-test('a default-fleet war is recognised as faithfully reproducible, and a custom fleet is not', () => {
+test('default-fleet wars omit loadout, custom single wars carry it faithfully, and campaign veterans flag honestly', () => {
   const plain = createGame({ seed: 'replay-loadout', reimagined: true });
   assert.equal(replayLoadoutIsDefault(plain), true, 'a war flown with the default fleet can be rebuilt without carrying a loadout');
+  assert.equal(replayLoadoutFaithful(plain), true);
   assert.equal(replayOptionsFromGame(plain).loadout, undefined, 'so no loadout is carried');
 
-  // normalizeFleetSpec is NOT idempotent, which is why the normalized loadout on game
-  // state cannot simply be fed back into createGame. Pin that, because the whole
-  // reason replayOptionsFromGame omits the loadout depends on it: if normalization
-  // ever became idempotent, carrying it would be safe and this test should say so.
-  const renormalized = normalizeFleetSpec(plain.loadout);
-  assert.notDeepEqual(renormalized, plain.loadout,
-    're-normalizing a normalized loadout changes it, so it cannot round-trip through createGame');
+  // normalizeFleetSpec is idempotent on per-class fleet specs.
+  const fedSpec = plain.loadout.fleets.Federation;
+  assert.deepEqual(normalizeFleetSpec(normalizeFleetSpec(fedSpec, plain.loadout.budgets.Federation), plain.loadout.budgets.Federation),
+    normalizeFleetSpec(fedSpec, plain.loadout.budgets.Federation),
+    'normalizing a per-class fleet spec twice yields the same spec');
 
-  const custom = createGame({ seed: 'replay-loadout', reimagined: true, loadout: { xanadu: false } });
-  assert.equal(replayLoadoutIsDefault(custom), false, 'a custom fleet is reported as not faithfully reproducible');
+  // Custom single wars carry the minimal loadout needed to rebuild byte-identically.
+  for (const loadout of [
+    { xanadu: false },
+    { factions: ['Federation', 'Axis'], budgets: { Federation: 30, Axis: 28 }, fleets: { Federation: { 'battle-cruiser': 1, artillery: 2, carrier: 1 } } },
+    defaultLoadout(),
+    { factions: ['Federation', 'Axis', 'Bloc'], fleets: { Federation: { 'battle-cruiser': 1, interceptor: 2 }, Axis: { 'battle-cruiser': 1, cruiser: 2 } } },
+  ]) {
+    const custom = createGame({ seed: 'replay-loadout', reimagined: true, loadout });
+    assert.equal(replayLoadoutIsDefault(custom), false);
+    assert.equal(replayLoadoutFaithful(custom), true);
+    const options = replayOptionsFromGame(custom);
+    assert.ok(options.loadout, 'custom loadout travels in replay options');
+    const rebuilt = createGame({ seed: custom.seed, ...options });
+    assert.equal(replayDivergence(custom, rebuilt), null, 'custom loadout rebuilds byte-identically');
+    // Even callers passing loadoutFaithful: replayLoadoutIsDefault(game) get true when options.loadout travels.
+    const artifact = createReplayArtifact({ seed: custom.seed, options, entries: [], loadoutFaithful: replayLoadoutIsDefault(custom) });
+    assert.equal(artifact.loadoutFaithful, true);
+    assert.equal(replayCompatibility(artifact).faithful, true);
+  }
+
+  // Legacy artifacts without a carried loadout still report unfaithful honestly.
   assert.equal(createReplayArtifact({ seed: 's', entries: [], loadoutFaithful: false }).loadoutFaithful, false);
   assert.equal(replayCompatibility({ v: REPLAY_VERSION, rev: RULES_REVISION, dropped: 0, loadoutFaithful: false, engine: replayEngine(), seed: 's', entries: [] }).faithful, false,
     'and compatibility reports it rather than letting a replay silently rebuild the wrong fleet');
+
+  // Campaign battles with carried veteran fleets cannot rebuild from bare loadout options alone.
+  const campaign = createCampaign({ seed: 'replay-camp' });
+  const node = campaign.sector.nodes.find((entry) => entry.owner && entry.owner !== 'Federation');
+  const started = startNodeBattle({ ...campaign, currentNode: node.id }, node.id);
+  const campGame = started.battle.game;
+  assert.equal(replayLoadoutFaithful(campGame), false, 'campaign veteran battles admit they cannot rebuild from bare loadout options');
+  assert.equal(replayOptionsFromGame(campGame).loadout, undefined);
 });
 
-test('the artifact carries the options that change the war, and not the ones that do not', () => {
+test('the artifact carries the options that change the war, including precision, and omits presentation settings', () => {
   const game = createGame({ seed: 'replay-options', reimagined: true, realtime: true, regional: true, scenario: 'hunt-the-vendetta', sound: true, precision: true });
   const options = replayOptionsFromGame(game);
   assert.equal(options.reimagined, true);
   assert.equal(options.realtime, true);
   assert.equal(options.regional, true, 'regional moves the starting placement, so it must travel');
   assert.equal(options.scenario, 'hunt-the-vendetta', 'and so must the scenario — it is the one that reads game.scanned');
+  assert.equal(options.precision, true, 'precision enables called phaser shots and power dials, so it must travel');
   assert.equal(options.sound, undefined, 'presentation settings do not travel');
-  assert.equal(options.precision, undefined);
+
+  const plain = createGame({ seed: 'replay-options-plain', reimagined: false, precision: false });
+  assert.equal(replayOptionsFromGame(plain).precision, undefined, 'precision is omitted when off');
+});
+
+test('replayDivergence ignores presentation-only sound so Tactical Sound wars verify cleanly', () => {
+  const initial = createGame({ seed: 'snd-1', sound: true });
+  const rebuiltInitial = createGame({ seed: initial.seed, ...replayOptionsFromGame(initial) });
+  assert.equal(initial.sound, true);
+  assert.equal(rebuiltInitial.sound, false);
+  assert.equal(replayDivergence(initial, rebuiltInitial), null, 'sound-on live war matches sound-off rebuild');
+
+  // Full war with sound enabled (and toggled) replays with zero divergence.
+  const flown = flyWar('snd-1-full', false);
+  const soundEnabledLive = { ...flown.game, sound: true };
+  const rebuilt = replayWar({
+    seed: soundEnabledLive.seed,
+    options: replayOptionsFromGame(soundEnabledLive),
+    entries: flown.log.entries,
+    battleId: flown.battleId,
+  });
+  assert.equal(rebuilt.game.sound, false, 'replayed war omits presentation-only sound');
+  assert.equal(replayDivergence(soundEnabledLive, rebuilt.game), null, 'replayDivergence ignores sound on full wars');
+});
+
+for (const reimagined of [false, true]) {
+  const modeLabel = reimagined ? 'Reimagined+Precision' : 'Classic+Precision';
+  test(`${modeLabel} wars with called phaser shots and power dials replay byte-identically`, () => {
+    const battleId = `replay-prec-${reimagined}`;
+    let game = enableBattleRecords(createGame({ seed: `prec-replay-${reimagined}`, reimagined, precision: true }), { battleId });
+    let log = createActionLog({ seed: game.seed, battleId, realtime: false });
+    let calledShots = 0;
+    for (let i = 0; i < 400 && !game.outcome; i += 1) {
+      const own = getShip(game, game.playerShipId);
+      const foe = game.ships
+        .filter((ship) => ship.status === 'active' && ship.faction !== own.faction)
+        .sort((a, b) => distance(own, a) - distance(own, b) || a.id.localeCompare(b.id))[0];
+      const action = foe && distance(own, foe) <= 30
+        ? { type: 'phasers', targetId: foe.id, power: 60, focus: 'engines' }
+        : foe
+          ? { type: 'move', dx: Math.sign(foe.x - own.x) * 10, dy: Math.sign(foe.y - own.y) * 10 }
+          : { type: 'pass' };
+      const outcome = applyPlayerAction(game, action);
+      if (outcome.game !== game) {
+        if (action.focus) calledShots += 1;
+        log = recordAction(log, game, action);
+        game = outcome.game;
+      }
+      if (!game.outcome) game = resolveComputerTurns(game.phase === 'computer' ? game : { ...game, phase: 'computer' });
+    }
+    assert.ok(game.outcome, `${modeLabel} fixture war finished`);
+    assert.ok(calledShots > 0, `${modeLabel} fixture fired called phaser shots (${calledShots})`);
+    const options = replayOptionsFromGame(game);
+    assert.equal(options.precision, true);
+    const rebuilt = replayWar({ seed: game.seed, options, entries: log.entries, battleId });
+    assert.equal(replayDivergence(game, rebuilt.game), null, `${modeLabel} replays byte-identically`);
+  });
+}
+
+test('a full custom-loadout Reimagined war encodes, decodes, seeks, and replays byte-identically', async () => {
+  const battleId = 'replay-custom-full';
+  const customLoadout = {
+    factions: ['Federation', 'Axis', 'Bloc'],
+    budgets: { Federation: 28, Axis: 26, Bloc: 24 },
+    xanadu: false,
+    fleets: { Federation: { 'battle-cruiser': 1, artillery: 2, interceptor: 2 } },
+  };
+  let game = enableBattleRecords(createGame({ seed: 'replay-custom-war', reimagined: true, loadout: customLoadout }), { battleId });
+  let log = createActionLog({ seed: game.seed, battleId, realtime: false });
+  for (let i = 0; i < 600 && !game.outcome; i += 1) {
+    const own = getShip(game, game.playerShipId);
+    const foe = game.ships
+      .filter((ship) => ship.status === 'active' && ship.faction !== own.faction)
+      .sort((a, b) => distance(own, a) - distance(own, b) || a.id.localeCompare(b.id))[0];
+    const action = foe && distance(own, foe) <= 30
+      ? { type: 'phasers', targetId: foe.id }
+      : foe
+        ? { type: 'move', dx: Math.sign(foe.x - own.x) * 12, dy: Math.sign(foe.y - own.y) * 12 }
+        : { type: 'pass' };
+    const outcome = applyPlayerAction(game, action);
+    if (outcome.game !== game) { log = recordAction(log, game, action); game = outcome.game; }
+    if (!game.outcome) game = resolveComputerTurns(game.phase === 'computer' ? game : { ...game, phase: 'computer' });
+  }
+  assert.ok(game.outcome, 'custom-loadout war finished');
+  const options = replayOptionsFromGame(game);
+  const artifact = createReplayArtifact({
+    seed: game.seed, options, entries: log.entries, battleId, dropped: log.dropped,
+    loadoutFaithful: replayLoadoutIsDefault(game),
+  });
+  assert.equal(artifact.loadoutFaithful, true);
+  const decoded = await decodeReplay(await encodeReplay(artifact));
+  assert.ok(decoded);
+  const rebuilt = replayWar({ seed: decoded.seed, options: decoded.options, entries: decoded.entries, battleId: decoded.battleId });
+  assert.equal(replayDivergence(game, rebuilt.game), null, 'decoded custom-loadout artifact replays byte-identically');
+  const sought = seekReplay(openReplay({ seed: decoded.seed, options: decoded.options, entries: decoded.entries, battleId: decoded.battleId }),
+    Math.max(2, Math.floor(rebuilt.game.turn / 2)));
+  assert.ok(sought.game.turn >= 2);
 });
 
 for (const realtime of [false, true]) {
@@ -274,4 +398,60 @@ test('the driver is a separate module and does not touch the balance harness or 
   replayOf(flown);
   assert.equal(JSON.stringify(stripBattleRecordMetadata(flown.game)), before,
     'replaying does not mutate the war it was compared against');
+});
+
+test('Stream 5 scenarios (prize-war, relay-dominance) and volatileSpace travel faithfully in replay artifacts', async () => {
+  for (const extra of [
+    { scenario: 'prize-war' },
+    { scenario: 'relay-dominance' },
+    { scenario: 'hunt-the-vendetta', volatileSpace: true },
+    { scenario: 'annihilation', volatileSpace: true, realtime: true },
+  ]) {
+    const battleId = `replay-s5-${extra.scenario}-${Boolean(extra.volatileSpace)}`;
+    const baseOpts = { reimagined: true, realtime: Boolean(extra.realtime), ...extra };
+    let game = enableBattleRecords(createGame({ seed: `s5-rep-${extra.scenario}`, ...baseOpts }), { battleId });
+    let log = createActionLog({ seed: game.seed, battleId, realtime: Boolean(game.realtime) });
+    const steps = game.realtime ? 16 : 12;
+    for (let step = 0; step < steps && !game.outcome; step += 1) {
+      const action = step === 1 && game.realtime
+        ? { type: 'queue-action', queued: { type: 'pass' } }
+        : { type: 'pass' };
+      const outcome = applyPlayerAction(game, action);
+      if (outcome.game !== game) { log = recordAction(log, game, action); game = outcome.game; }
+      if (!game.outcome) {
+        game = game.realtime ? stepContinuum(game).game : resolveComputerTurns(game.phase === 'computer' ? game : { ...game, phase: 'computer' });
+      }
+    }
+    const options = replayOptionsFromGame(game);
+    assert.equal(options.scenario, extra.scenario);
+    if (extra.volatileSpace) assert.equal(options.volatileSpace, true);
+    else assert.equal(options.volatileSpace, undefined);
+
+    // Encode, decode, and verify exact step-for-step state equivalence.
+    const artifact = createReplayArtifact({ seed: game.seed, options, entries: log.entries, battleId });
+    const decoded = await decodeReplay(await encodeReplay(artifact));
+    assert.ok(decoded);
+    assert.equal(decoded.options.scenario, extra.scenario);
+    assert.equal(Boolean(decoded.options.volatileSpace), Boolean(extra.volatileSpace));
+
+    let cursor = openReplay({ seed: decoded.seed, options: decoded.options, entries: decoded.entries, battleId: decoded.battleId });
+    let guard = 0;
+    while (!replayDone(cursor) && guard < 200 && (game.realtime ? cursor.game.simTime < game.simTime - 1e-9 : cursor.game.turn < game.turn)) {
+      cursor = advanceReplay(cursor);
+      guard += 1;
+    }
+    assert.equal(cursor.game.scenario, game.scenario);
+    assert.equal(Boolean(cursor.game.volatileSpace), Boolean(game.volatileSpace));
+    if (extra.volatileSpace) {
+      assert.deepEqual(cursor.game.terrain, game.terrain, 'drifting terrain matches on replay');
+      assert.deepEqual(cursor.game.solarFlare, game.solarFlare, 'solar flare state matches on replay');
+    }
+    if (extra.scenario === 'relay-dominance') {
+      assert.equal(cursor.game.terrain.filter((f) => f.type === 'relay').length, 3);
+      assert.deepEqual(cursor.game.relayControl, game.relayControl);
+    }
+    if (extra.scenario === 'prize-war') {
+      assert.deepEqual(cursor.game.prizeScores, game.prizeScores);
+    }
+  }
 });

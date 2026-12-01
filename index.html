@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#08111f">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2308111f'/%3E%3Cpolygon points='16,4 27,26 16,21 5,26' fill='%2369e4ff'/%3E%3C/svg%3E">
     <title>Argonaut Web</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="ui/guide.css">
@@ -18,12 +19,20 @@
       <div class="top-actions">
         <span id="mode-readout" class="mode-badge"></span>
         <span id="seed-readout">SEED —</span>
-        <button id="user-guide" class="secondary">User guide</button>
-        <button id="theme-toggle" class="secondary">Classic view</button>
-        <button id="art-toggle" class="secondary">Ship art: sprites</button>
-        <button id="audio-toggle" class="secondary" aria-haspopup="dialog" title="Audio volumes, and what the sound is currently reporting">Audio</button>
         <button id="new-game" class="secondary">New game</button>
-        <button id="operation-start" class="secondary" title="Launch the isolated Reimagined, turn-based rescue prototype">Rescue prototype (turn-based)</button>
+        <button id="theme-toggle" class="secondary">Classic view</button>
+        <details id="display-menu" class="display-popover">
+          <summary class="display-trigger">Display</summary>
+          <div class="display-popover-body" role="group" aria-label="Display settings">
+            <button id="art-toggle" type="button" class="secondary">Ship art: sprites</button>
+            <label class="display-check"><input type="checkbox" id="display-scanlines" checked> CRT scanlines</label>
+            <label class="display-select">Terminal playback
+              <select id="display-playback-mode"><option value="compact">Compact</option><option value="full">Full sequence</option></select>
+            </label>
+          </div>
+        </details>
+        <button id="audio-toggle" class="secondary" aria-haspopup="dialog" title="Audio volumes, and what the sound is currently reporting">Audio</button>
+        <button id="user-guide" class="secondary">User guide</button>
       </div>
     </header>
     <div id="campaign-bar" class="campaign-bar" hidden>
@@ -36,7 +45,14 @@
       <h2>Watching a replay</h2>
       <p id="replay-panel-note" class="dialog-note"></p>
       <p id="replay-progress" class="chronicle-note"></p>
+      <div class="replay-timeline">
+        <div class="replay-scrubber-wrap">
+          <input id="replay-scrubber" type="range" min="1" max="1" value="1" step="1" aria-label="Replay stardate timeline">
+          <div id="replay-ticks" class="replay-ticks" aria-hidden="true"></div>
+        </div>
+      </div>
       <div class="dialog-actions">
+        <button id="replay-back" type="button" class="secondary" disabled>Step back</button>
         <button id="replay-step" type="button" class="secondary">Step one stardate</button>
         <button id="replay-play" type="button" class="secondary" aria-pressed="false">Play</button>
         <button id="replay-restart" type="button" class="secondary">Restart</button>
@@ -52,6 +68,14 @@
     </section>
     <section id="operation-panel" class="learning-panel" aria-label="Rescue operation" tabindex="-1" hidden></section>
     <section id="practice-panel" class="learning-panel" aria-label="Guided practice" tabindex="-1" hidden></section>
+    <section id="onboarding-banner" class="learning-panel onboarding-banner" aria-label="Getting started" hidden>
+      <p class="onboarding-copy"><strong>New to Argonaut?</strong> Try First-Order Hints or a Practice Drill — your current war stays saved.</p>
+      <div class="onboarding-actions">
+        <button type="button" class="secondary tiny" data-onboarding="hints">First-Order Hints</button>
+        <button type="button" class="secondary tiny" data-onboarding="practice">Practice Drills</button>
+        <button type="button" class="secondary tiny" data-onboarding="dismiss" aria-label="Dismiss getting started banner">Dismiss</button>
+      </div>
+    </section>
     <section id="walkthrough-panel" class="learning-panel" aria-label="First-order hints" tabindex="-1" hidden></section>
     <section id="command-priorities" class="learning-panel command-priorities" aria-label="Command priorities" hidden></section>
     <main id="game-root">
@@ -75,6 +99,15 @@
               <button id="speed-1" class="secondary tiny" type="button" title="Normal time (, and . step the speed)" aria-pressed="true">1×</button>
               <button id="speed-2" class="secondary tiny" type="button" title="Double time" aria-pressed="false">2×</button>
               <button id="speed-4" class="secondary tiny" type="button" title="Quadruple time" aria-pressed="false">4×</button>
+              <details id="autopause-menu" class="autopause-popover">
+                <summary class="autopause-trigger" title="Real-time auto-pause triggers" aria-label="Auto-pause triggers">Auto-pause<span id="autopause-count" class="autopause-count"></span></summary>
+                <div class="autopause-popover-body" role="group" aria-label="Real-time auto-pause triggers">
+                  <label class="display-check"><input type="checkbox" id="autopause-hull-hit" data-autopause="hullHit"> Hull hit</label>
+                  <label class="display-check"><input type="checkbox" id="autopause-enemy-reach" data-autopause="enemyInReach"> Enemy in reach</label>
+                  <label class="display-check"><input type="checkbox" id="autopause-red-alert" data-autopause="redAlert"> Red Alert</label>
+                  <label class="display-check"><input type="checkbox" id="autopause-arrival" data-autopause="arrival"> Arrival</label>
+                </div>
+              </details>
             </span>
             <span id="mapper-readout"></span>
             <span id="turn-readout"></span>
@@ -90,6 +123,11 @@
         </div>
         <div id="map" role="group" aria-label="Space map">
           <div id="map-field"></div>
+          <div id="map-coords" class="map-coords" aria-hidden="true" hidden></div>
+          <div id="rt-paused-badge" class="rt-paused-badge" aria-hidden="true" hidden>PAUSED</div>
+          <div id="rt-autopause-banner" class="rt-autopause-banner" role="status" aria-live="polite" hidden></div>
+          <div id="solar-flare-banner" class="solar-flare-banner" role="note" hidden></div>
+          <div id="terrain-tooltip" class="terrain-tooltip" role="tooltip" hidden></div>
           <div id="ship-menu" aria-label="Ship commands"></div>
           <div id="sensor-card" aria-hidden="true"></div>
           <div id="camera-controls" class="camera-controls" hidden>
@@ -99,6 +137,12 @@
           </div>
           <div id="minimap" class="minimap" role="group" aria-label="War zone minimap" hidden></div>
           <div id="distance-scale" class="distance-scale" aria-label="Map distance scale" hidden></div>
+          <div id="focus-pill" class="focus-pill" role="toolbar" aria-label="Focus mode controls" hidden>
+            <button type="button" class="secondary tiny" data-focus-pill="exit" title="Exit focus mode (Z)">Exit focus <kbd>Z</kbd></button>
+            <button type="button" class="secondary tiny" data-focus-pill="pause" hidden>Pause</button>
+            <button type="button" class="secondary tiny" data-focus-pill="speed" hidden>1×</button>
+            <button type="button" class="secondary tiny" data-focus-pill="legend" title="Show or hide Map legend (?)">Legend <kbd>?</kbd></button>
+          </div>
         </div>
         <div class="map-legend" id="map-legend" hidden>
           <span class="Federation">Federation</span>
@@ -110,7 +154,7 @@
       </section>
       <aside id="console" class="panel" aria-label="Command console"></aside>
       <section id="report" class="panel report" tabindex="0" aria-label="Mission and command reports"></section>
-      <section id="battle-journal" class="panel log-panel" aria-label="Battle journal">
+      <section id="battle-journal" class="panel log-panel" aria-label="Battle journal" data-active-tab="your-ship">
         <div class="panel-title">
           <span>Battle journal</span>
           <span class="panel-meta">
@@ -120,47 +164,73 @@
             <button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="journal" title="Hide Battle journal ([)">Hide</button>
           </span>
         </div>
-        <div class="playback-controls">
-          <label for="playback-mode">Terminal playback</label>
+        <div class="playback-controls" id="playback-controls" hidden>
+          <label for="playback-mode">Playback</label>
           <select id="playback-mode"><option value="compact">Compact</option><option value="full">Full sequence</option></select>
           <button id="finish-playback" class="secondary tiny" type="button" disabled>Finish presentation</button>
         </div>
         <p id="journal-history-status" class="journal-note" hidden>Historical replay · journal records remain frozen</p>
-        <section id="command-history" aria-labelledby="command-history-title" hidden>
-          <h2 id="command-history-title">Your ship</h2>
-          <ol id="command-log" tabindex="0" aria-label="Your last 12 commands, newest first"></ol>
-          <ol id="your-ship-effects" tabindex="0" aria-label="Effects received by your ship, newest first" hidden></ol>
-        </section>
         <section id="terminal-playback" aria-label="Latest resolution terminal events" hidden>
           <div id="terminal-current"></div>
           <details id="terminal-members"><summary>All terminal events from this resolution</summary><ol id="terminal-members-list" tabindex="0" aria-label="All terminal events from the latest resolution, in order"></ol></details>
         </section>
-        <section id="battle-developments" aria-labelledby="battle-developments-title" hidden>
-          <h2 id="battle-developments-title">Battle developments</h2>
-          <ol id="battle-developments-log" tabindex="0" aria-label="Battle developments, newest first"></ol>
-        </section>
+        <div class="journal-tabs" role="tablist" aria-label="Battle journal views">
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="your-ship" aria-selected="true">Your Ship</button>
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="developments" aria-selected="false">Developments <span id="journal-dev-count" class="tab-badge"></span></button>
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="fleet" aria-selected="false">Fleet <span id="fleet-unread" class="tab-badge"></span></button>
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="all" aria-selected="false">All</button>
+        </div>
         <button id="journal-latest" class="secondary tiny" hidden>Return to latest</button>
-        <details id="fleet-traffic">
-          <summary>Fleet traffic <span id="fleet-unread"></span></summary>
-          <ol id="fleet-journal-log" tabindex="0" aria-label="Fleet traffic, newest first" hidden></ol>
-          <h3 id="legacy-reports-title">Legacy reports</h3>
-          <div class="log-scroll">
-            <ol id="log" tabindex="0" aria-label="Available battle reports, newest first"></ol>
+        <div class="journal-viewport" id="journal-viewport">
+          <div class="journal-pane" data-journal-pane="your-ship">
+            <section id="command-history" aria-labelledby="command-history-title" hidden>
+              <h2 id="command-history-title">Your ship</h2>
+              <ol id="command-log" tabindex="0" aria-label="Your last 12 commands, newest first"></ol>
+              <ol id="your-ship-effects" tabindex="0" aria-label="Effects received by your ship, newest first" hidden></ol>
+            </section>
           </div>
-        </details>
-        <details id="journal-expanded">
-          <summary>Full available journal</summary>
-          <div class="journal-filters" role="group" aria-label="Filter journal">
-            <button class="secondary tiny" data-journal-filter="all" aria-pressed="true">All</button>
-            <button class="secondary tiny" data-journal-filter="your-ship" aria-pressed="false">Your ship</button>
-            <button class="secondary tiny" data-journal-filter="battle-developments" aria-pressed="false">Developments</button>
-            <button class="secondary tiny" data-journal-filter="fleet-traffic" aria-pressed="false">Fleet</button>
+          <div class="journal-pane" data-journal-pane="developments" hidden>
+            <section id="battle-developments" aria-labelledby="battle-developments-title" hidden>
+              <h2 id="battle-developments-title">Battle developments</h2>
+              <ol id="battle-developments-log" tabindex="0" aria-label="Battle developments, newest first"></ol>
+            </section>
+            <p id="journal-dev-empty" class="journal-note" hidden>No major battle developments recorded yet.</p>
           </div>
-          <p id="journal-retention" class="journal-note"></p>
-          <ol id="journal-log" tabindex="0" aria-label="Full available journal, newest first"></ol>
-        </details>
+          <div class="journal-pane" data-journal-pane="fleet" hidden>
+            <details id="fleet-traffic" open>
+              <summary>Fleet traffic</summary>
+              <ol id="fleet-journal-log" tabindex="0" aria-label="Fleet traffic, newest first" hidden></ol>
+              <details id="legacy-reports-wrap" class="legacy-reports-wrap">
+                <summary id="legacy-reports-title">Legacy reports</summary>
+                <div class="log-scroll">
+                  <ol id="log" tabindex="0" aria-label="Available battle reports, newest first"></ol>
+                </div>
+              </details>
+            </details>
+          </div>
+          <div class="journal-pane" data-journal-pane="all" hidden>
+            <details id="journal-expanded" open>
+              <summary>Full available journal</summary>
+              <div class="journal-filters" role="group" aria-label="Filter journal">
+                <button class="secondary tiny" data-journal-filter="all" aria-pressed="true">All</button>
+                <button class="secondary tiny" data-journal-filter="your-ship" aria-pressed="false">Your ship</button>
+                <button class="secondary tiny" data-journal-filter="battle-developments" aria-pressed="false">Developments</button>
+                <button class="secondary tiny" data-journal-filter="fleet-traffic" aria-pressed="false">Fleet</button>
+              </div>
+              <p id="journal-retention" class="journal-note"></p>
+              <ol id="journal-log" tabindex="0" aria-label="Full available journal, newest first"></ol>
+            </details>
+          </div>
+        </div>
       </section>
     </main>
+    <aside id="fleet-drawer-panel" class="fleet-drawer-panel panel" aria-label="Fleet Command" tabindex="-1" hidden>
+      <div class="panel-title fleet-drawer-panel-head">
+        <span>Fleet Command</span>
+        <button id="fleet-drawer-close" type="button" class="secondary tiny" data-fleet-drawer-close title="Close Fleet Command (F / Esc)">Close</button>
+      </div>
+      <div id="fleet-drawer-body" class="fleet-drawer-body"></div>
+    </aside>
     <main id="sector-root" hidden aria-label="Sector campaign">
       <section class="panel sector-map-panel" aria-label="Sector star map">
         <div class="panel-title">
@@ -195,6 +265,7 @@
           <select id="target-select" aria-describedby="target-explanation"></select>
         </label>
         <p id="target-explanation" class="dialog-note target-explanation" role="status" aria-live="polite"></p>
+        <div id="target-shot-factors" class="shot-factors" hidden></div>
         <label id="amount-label" hidden>
           Crew
           <input id="crew-amount" type="number" min="1" value="10">
@@ -214,6 +285,7 @@
         <p id="power-readout" class="dialog-note" hidden></p>
         <div class="dialog-actions">
           <button value="cancel" class="secondary">Cancel</button>
+          <button id="target-queue-btn" value="queue" class="secondary" hidden>Queue follow-up</button>
           <button value="confirm" aria-describedby="target-explanation">Confirm</button>
         </div>
       </form>
@@ -253,7 +325,11 @@
     <dialog id="audio-dialog" aria-labelledby="audio-title">
       <form method="dialog" id="audio-form">
         <h2 id="audio-title">Audio</h2>
-        <p class="dialog-note">Volumes are stored on this device and never enter a save file. Tactical sound must also be ticked on the war you are flying — these controls set how loud each part of it is.</p>
+        <p class="dialog-note">Volumes and mute are stored on this device and never enter a save file. Toggle tactical sound for the current war below at any time.</p>
+        <label class="check">
+          <input id="audio-war-sound" type="checkbox">
+          Tactical sound for this war
+        </label>
         <label class="check">
           <input id="audio-muted" type="checkbox">
           Mute all audio
@@ -293,6 +369,7 @@
       <form method="dialog" id="chronicle-form">
         <h2 id="chronicle-title">War chronicle</h2>
         <p id="chronicle-war" class="dialog-note"></p>
+        <div id="chronicle-score-card" class="chronicle-score-card" hidden></div>
         <div id="chronicle-body" class="chronicle-body"></div>
         <details id="chronicle-export">
           <summary>Plain text, for copying or keeping</summary>
@@ -305,11 +382,13 @@
           <div class="dialog-actions">
             <button id="replay-verify" type="button" class="secondary">Verify this war reproduces exactly</button>
             <button id="replay-share-make" type="button" class="secondary">Make a share link for this war</button>
+            <button id="replay-share-copy" type="button" class="secondary" hidden>Copy link</button>
           </div>
           <textarea id="replay-link" readonly rows="3" aria-label="The share link for this war's replay" hidden></textarea>
           <p id="replay-share-note" class="dialog-note" hidden></p>
         </details>
         <div class="dialog-actions">
+          <button id="chronicle-copy" type="button" class="secondary">Copy text</button>
           <button id="chronicle-download" type="button" class="secondary">Download .txt</button>
           <button value="close">Close</button>
         </div>
@@ -347,11 +426,43 @@
       <form method="dialog" id="new-game-form">
         <h2 id="new-game-title">Begin a new war</h2>
         <div class="new-game-content">
+          <div class="mode-cards" role="group" aria-label="Game modes">
+            <button type="button" class="mode-card" data-mode-card="classic" aria-pressed="true">
+              <strong>Classic War</strong>
+              <span>100×100 turn-based · calibrated original rules</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="reimagined-skirmish" aria-pressed="false">
+              <strong>Reimagined Skirmish</strong>
+              <span>320×320 turn-based · fleet orders, terrain &amp; loadout</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="reimagined-realtime" aria-pressed="false">
+              <strong>Reimagined Real-Time</strong>
+              <span>Pausable continuous flight · ballistic torpedoes</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="sector-campaign" aria-pressed="false">
+              <strong>Sector Campaign</strong>
+              <span>Persistent fleet across a star map &amp; dockyard</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="operations-practice" aria-pressed="false">
+              <strong>Operations &amp; Practice</strong>
+              <span>Guided drills &amp; 3 turn-based operations</span>
+            </button>
+          </div>
           <div class="new-game-basics">
             <label>
               Seed
               <input id="new-seed" value="xanadu" maxlength="40">
             </label>
+            <div class="challenge-import">
+              <label>
+                Challenge code
+                <span class="challenge-import-row">
+                  <input id="challenge-code-input" type="text" placeholder="Paste ARG1-… code or #challenge= link" autocomplete="off" spellcheck="false">
+                  <button id="challenge-code-apply" type="button" class="secondary tiny">Apply</button>
+                </span>
+              </label>
+              <p id="challenge-code-status" class="dialog-note" hidden></p>
+            </div>
             <label class="check">
               <input id="regional" type="checkbox">
               Regional enemy formations
@@ -364,27 +475,36 @@
               <input id="precision" type="checkbox">
               Precision fire — called shots and phaser power
             </label>
-            <label>
+            <p class="dialog-note" id="campaign-options-note" hidden>Sector campaigns use standard engagement openings and standard targeting; Tactical sound carries into each campaign engagement.</p>
+            <label class="mode-sync-control mode-sync-ruleset">
               Ruleset
               <select id="ruleset" aria-describedby="ruleset-note">
                 <option value="classic">Classic</option>
                 <option value="reimagined">Reimagined</option>
               </select>
             </label>
-            <p class="dialog-note" id="ruleset-note">Classic preserves the calibrated original game. Reimagined adds fleet orders, scenarios, and a wider battlefield with new combat systems.</p>
+            <p class="dialog-note mode-sync-note" id="ruleset-note">Classic preserves the calibrated original game. Reimagined adds fleet orders, scenarios, and a wider battlefield with new combat systems.</p>
             <p class="dialog-note"><a href="#guide-start">Ruleset and option help</a> · <a href="#guide-precision">Precision fire help</a></p>
             <p class="dialog-note">The same seed and options reproduce the opening position; your orders determine what follows. Starting a new war or campaign replaces the other save.</p>
-            <details class="practice-entry"><summary>Practice Reimagined tactics</summary><p class="dialog-note">Small exercises use the real rules and preserve your current war or campaign. Real-time practice begins paused.</p><div id="practice-chooser"></div></details>
+            <details class="practice-entry"><summary>Practice Reimagined tactics</summary><p class="dialog-note">Small exercises and turn-based tactical operations use the real rules and preserve your current war or campaign. Real-time practice begins paused.</p><div id="practice-chooser"></div><div class="operation-launcher" role="group" aria-label="Turn-based operations"><button id="operation-start" type="button" class="secondary" data-operation-template="rescue" title="Launch the isolated Reimagined turn-based Rescue at the Belt operation">Rescue at the Belt (turn-based)</button><button id="operation-start-recovery" type="button" class="secondary" data-operation-template="recovery" title="Board and extract derelict Sovereign from contested space (turn-based)">Contested Recovery (turn-based)</button><button id="operation-start-blockade" type="button" class="secondary" data-operation-template="blockade" title="Escort convoy ship Halcyon through the enemy blockade cordon (turn-based)">Break the Blockade (turn-based)</button></div></details>
           </div>
           <fieldset id="reimagined-options" class="ruleset-options" hidden disabled>
             <legend>Reimagined options</legend>
-            <label class="check">
+            <label class="check mode-sync-control mode-sync-campaign">
               <input id="campaign" type="checkbox">
               Sector campaign — fight across a star map, carrying your fleet between battles
             </label>
-            <label class="check">
+            <label class="check mode-sync-control mode-sync-realtime">
               <input id="realtime" type="checkbox">
               Real-time movement — hulls fly continuously through space between stardates
+            </label>
+            <label class="check" id="campaign-realtime-row" hidden>
+              <input id="campaign-realtime" type="checkbox" disabled>
+              Real-time campaign battles — fight sector engagements in pausable real time (operations stay turn-based)
+            </label>
+            <label class="check" id="volatile-space-row">
+              <input id="volatile-space" type="checkbox">
+              Volatile Space — drifting nebulae &amp; ion storms with periodic Solar Flares
             </label>
             <label>
               Scenario
@@ -392,6 +512,8 @@
                 <option value="annihilation">Cease hostilities — annihilation</option>
                 <option value="defend-xanadu">Hold Xanadu</option>
                 <option value="hunt-the-vendetta">Hunt the hunter</option>
+                <option value="prize-war">Prize War — Corsair rules</option>
+                <option value="relay-dominance">Relay Dominance — King of the Sector</option>
               </select>
             </label>
             <p class="dialog-note"><a href="#guide-fleet">Fleet and scenario help</a> · <a href="#guide-realtime">Real-time help</a> · <a href="#guide-campaign">Campaign help</a></p>
@@ -430,6 +552,15 @@
             <button value="close" class="secondary">Close</button>
           </form>
         </header>
+        <div class="guide-tools" role="search" aria-label="Filter user guide">
+          <input id="guide-search" type="search" placeholder="Search guide (shields, tow, nebula, hotkeys)…" aria-label="Search user guide">
+          <div class="guide-scope-filter" role="group" aria-label="Filter guide by ruleset">
+            <button type="button" class="secondary tiny" data-guide-scope-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="secondary tiny" data-guide-scope-filter="classic" aria-pressed="false">Classic</button>
+            <button type="button" class="secondary tiny" data-guide-scope-filter="reimagined" aria-pressed="false">Reimagined</button>
+          </div>
+          <span id="guide-search-status" class="guide-search-status"></span>
+        </div>
         <nav class="guide-nav" aria-label="Guide sections">
           <a href="#guide-first-orders">First orders</a>
           <a href="#guide-start">Modes and options</a>
@@ -473,7 +604,7 @@
               <figcaption>Screen orientation: use the map to choose a contact, the console to issue orders, and Your ship to recover your result. <a href="assets/guide/overview.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             <figure class="guide-figure">
-              <img src="assets/guide/console.png" width="776" height="1011" alt="The console names Argo and shows primary movement and weapon buttons above the expanded Systems and commands." loading="lazy">
+              <img src="assets/guide/console.png" width="776" height="1063" alt="The console names Argo and shows primary movement and weapon buttons above the expanded Systems and commands." loading="lazy">
               <figcaption>Movement and primary weapons stay close at hand. Expand Systems and commands for reports and the full command set. <a href="assets/guide/console.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </details>
@@ -484,7 +615,9 @@
             <ul>
               <li><b>Classic</b> preserves the calibrated original rules and fixed fleets. With optional settings unticked, it is the original turn-based experience.</li>
               <li><b>Reimagined</b> adds composed fleets, <a href="#guide-fleet">standing orders, doctrines, captains, repairs, and scenarios</a>, plus <a href="#guide-reimagined">terrain, power, prizes, and new weapons</a>. Choose participating alliances, their budgets, your Federation loadout, and whether Xanadu is present. The Federation and at least one enemy are required; the flagship is required. Prizes won later do not consume the starting loadout budget.</li>
-              <li><b>Real-time movement</b> and <b>Sector campaign</b> are Reimagined options. Choose one: current campaign engagements use turn-based battles.</li>
+              <li><b>Real-time movement</b>, <b>Sector campaign</b>, and opt-in <b>Volatile Space</b> are Reimagined options. Within Sector campaign you may also enable <b>Real-time campaign battles</b> so standard sector engagements run in pausable real time while tactical operations remain turn-based.</li>
+              <li><b>Challenge codes:</b> paste an <code>ARG1-…</code> challenge code (or <code>#challenge=</code> share link) into New game and press <b>Apply</b> to load an identical seeded battle configuration, or open a <code>#challenge=</code> link directly.</li>
+              <li><b>Operations &amp; Practice:</b> launch isolated guided drills or three turn-based tactical operations — <b>Rescue at the Belt</b>, <b>Contested Recovery</b>, and <b>Break the Blockade</b> — without touching your saved war or campaign.</li>
               <li><b>Regional enemy formations</b> clusters each alliance into its own corner sector, and each war rotates which alliance holds which sector on the seed — so a regional opening differs per seed in axis and terrain. Unticked (the default) the alliances scatter across the field, which is the opening every balance row is measured on. <b>Tactical sound</b> enables combat sounds and the RED alert klaxon; the <b>Audio</b> button in the top bar then sets the ambience, effects and alert volumes and states in words what the sound is reporting. See <a href="#guide-comfort">accessibility and appearance</a>.</li>
               <li><b>Precision fire</b> is an optional phaser setting for either ruleset. See <a href="#guide-precision">called shots and power</a>.</li>
               <li><b>Classic view</b> changes the visual theme; <b>Ship art</b> changes modern map artwork. Neither selects Classic rules. See <a href="#guide-comfort">accessibility and appearance</a>.</li>
@@ -511,15 +644,15 @@
               <li><b>War zone</b> (<kbd>Backspace</kbd>) is the original full-map report: it lists all non-destroyed hulls and their coordinates, including contacts outside your tactical mapper. It is a separate report, not a sensor upgrade.</li>
             </ul>
             <h4>Navigate the wider Reimagined field</h4>
-            <p>Wheel zooms toward the cursor; arrow keys pan. Drag the minimap to recenter the viewport. The camera follows your command ship until you pan or zoom; <b>⌖</b> restores following. The on-screen <b>+</b> and <b>−</b> buttons zoom. The keyboard <kbd>-</kbd> key opens <b>Hyperspace</b>, so use the displayed zoom buttons for zooming.</p>
+            <p>Wheel zooms toward the cursor; arrow keys or right-drag, middle-drag, and <kbd>Space</kbd>-drag pan directly on the map. Drag the minimap to recenter the viewport. The camera follows your command ship until you pan or zoom; <b>⌖</b> or <kbd>H</kbd> restores following. Press <kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd> to cycle visible contacts and <kbd>E</kbd> to jump to the nearest visible threat. The on-screen <b>+</b> and <b>−</b> buttons zoom. The keyboard <kbd>-</kbd> key opens <b>Hyperspace</b>, so use the displayed zoom buttons for zooming.</p>
             <details class="guide-examples"><summary>Examples: glyph view and a target menu</summary>
             <div class="guide-cols">
               <figure class="guide-figure">
-              <img src="assets/guide/map.png" width="776" height="731" alt="Glyph contacts use initials and alliance badges at the same positions as sprite contacts." loading="lazy">
+              <img src="assets/guide/map.png" width="776" height="659" alt="Glyph contacts use initials and alliance badges at the same positions as sprite contacts." loading="lazy">
               <figcaption>Glyph view changes the artwork. The badges, range rings, and actual positions keep the same meaning. <a href="assets/guide/map.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
               <figure class="guide-figure">
-              <img src="assets/guide/ship-menu.png" width="776" height="731" alt="The selected enemy menu shows distance, exposed arc, and available target actions beside the hull." loading="lazy">
+              <img src="assets/guide/ship-menu.png" width="776" height="659" alt="The selected enemy menu shows distance, exposed arc, and available target actions beside the hull." loading="lazy">
               <figcaption>Inspect a contact before issuing an order. Available choices depend on current range, hardware, status, and readiness. <a href="assets/guide/ship-menu.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </div>
@@ -527,7 +660,7 @@
             <p>Below its commands, a hull's menu carries an <b>interior readout</b>: the four shield arcs against their undamaged split, one block per installed system unit with the survivors lit, crew against complement, and the reactor budget spread across shields, weapons, engines, sensors and tractor with each sink's effect multiplier. A system that is out says so in words rather than by colour alone, and a hull with no directional arcs — a drone, or any hull under Classic rules — says that too instead of drawing empty bars.</p>
             <p>Your own hull is always readable. Another hull's interior is reported only while it is yours, friendly, scanned, or in radio contact while visible. Lose your radio and contacts you can still see fall back to <b>interior not observed</b>; scanning earns the readout back. This is the same rule that shortens battle-report prose when your radio is damaged.</p>
             <figure class="guide-figure">
-              <img src="assets/guide/map-sprites.png" width="776" height="731" alt="Hull sprites have alliance badges; range rings surround Argo and red threat outlines surround nearby enemies." loading="lazy">
+              <img src="assets/guide/map-sprites.png" width="776" height="659" alt="Hull sprites have alliance badges; range rings surround Argo and red threat outlines surround nearby enemies." loading="lazy">
               <figcaption>Sprite view: your rings measure your reach. An enemy threat outline describes its reach toward you; it does not promise a valid shot back. <a href="assets/guide/map-sprites.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
           </section>
@@ -535,24 +668,24 @@
             <h3>Commands and time</h3>
             <p>The console keeps movement, primary weapons, passing or holding, and autopilot close at hand. Expand <b>Systems and commands</b> for the complete command set. Keyboard shortcuts work during play; dialogs own the keyboard. Menu commands can preselect the hull you clicked.</p>
             <p>Target menus and weapon prompts show known distance, weapon reach, and an explanation when an action is unavailable. In real time, a spent shared command cycle is separate from a target being out of range. The selected hull is checked again on confirmation; if it moves out of reach or disappears, choose another target explicitly.</p>
-            <p><b>Turn-based cost:</b> an accepted action marked “Turn” completes your turn, then other captains act. “Free” reports and configuration keep the current stardate. In Reimagined a maneuver that leaves an enemy in gun reach opens a volley window instead of closing the stardate — fire from where the burn left it (at the composite miss penalty) or Pass; any other maneuver ends the stardate as usual. <b>Real-time cost:</b> “Cycle” commands share a readiness timer measured in simulation time; course changes, reports, and configuration do not spend that timer. A paused clock cannot recharge it.</p>
+            <p><b>Turn-based cost:</b> an accepted action marked “Turn” completes your turn, then other captains act. “Free” reports and configuration keep the current stardate. In Reimagined a maneuver that leaves an enemy in gun reach opens a volley window instead of closing the stardate — fire from where the burn left it (at the composite miss penalty) or Pass; any other maneuver ends the stardate as usual. <b>Real-time cost:</b> commands split into two uncoupled simulation-time lanes — <b>Cycle (<span data-guide-constant="REALTIME.volleyInterval">1</span> sd)</b> for weapons, tractor, hyperspace, and self-destruct, and <b>Utility cycle (<span data-guide-constant="REALTIME.utilityInterval">0.5</span> sd)</b> for shields, transport, towing, and drone launch — so firing guns no longer locks out bridge utilities. Course changes, reports, configuration, and queueing a follow-up action are free. A paused clock cannot recharge either lane.</p>
             <div class="guide-table-wrap">
               <table class="guide-keys" data-guide-scope="classic reimagined">
                 <caption>Commands in both rulesets; the real-time column applies only to Reimagined real-time battles.</caption>
                 <thead><tr><th scope="col">Control / key</th><th scope="col">Use and requirements</th><th scope="col">Turn-based / real time</th></tr></thead>
                 <tbody>
                   <tr data-guide-command="computer"><td>Computer <kbd>0</kbd></td><td>Read the computer's assessment of local contacts and the war.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="shields"><td>Shields <kbd>1</kbd></td><td>Flush engine power into shields. Requires working engines and missing shields.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="shields"><td>Shields <kbd>1</kbd></td><td>Flush engine power into shields. Requires working engines and missing shields.</td><td>Turn / Utility cycle (0.5 sd)</td></tr>
                   <tr data-guide-command="move"><td>Engines <kbd>2</kbd></td><td>Enter ΔX / ΔY or click clear map space. Requires engines; a tractor-held ship cannot maneuver.</td><td>Turn / Free course change</td></tr>
-                  <tr data-guide-command="phasers"><td>Phasers <kbd>3</kbd></td><td>Fire an energy volley at an active enemy in phaser range. Live phaser units affect damage.</td><td>Turn / Cycle</td></tr>
-                  <tr data-guide-command="photons"><td>Photons <kbd>4</kbd></td><td>Fire a heavier, shorter-range torpedo. Requires live photon units and an active enemy in range.</td><td>Turn / Cycle</td></tr>
-                  <tr data-guide-command="tractor tractor-direct"><td>Tractor <kbd>5</kbd></td><td>Pull a movable active enemy in tractor range. Reimagined also offers Direct tow… and towing a friendly distress hull. Tractor-held hulls cannot maneuver or dock.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="phasers"><td>Phasers <kbd>3</kbd></td><td>Fire an energy volley at an active enemy in phaser range. Live phaser units affect damage.</td><td>Turn / Cycle (1.0 sd)</td></tr>
+                  <tr data-guide-command="photons"><td>Photons <kbd>4</kbd></td><td>Fire a heavier, shorter-range torpedo. Requires live photon units and an active enemy in range.</td><td>Turn / Cycle (1.0 sd)</td></tr>
+                  <tr data-guide-command="tractor tractor-direct"><td>Tractor <kbd>5</kbd></td><td>Pull a movable active enemy in tractor range. Reimagined also offers Direct tow… and towing a friendly distress hull. Tractor-held hulls cannot maneuver or dock.</td><td>Turn / Cycle (1.0 sd)</td></tr>
                   <tr data-guide-command="scan"><td>Scanner <kbd>6</kbd></td><td>Inspect a hull within working scanner reach and visibility; resting the pointer on one reads and identifies it without the command. Reimagined scans reveal captain details.</td><td>Free / Free</td></tr>
                   <tr data-guide-command="map"><td>Mapper <kbd>7</kbd></td><td>Read exact local positions. Requires working mapper hardware.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="transport"><td>Transport <kbd>8</kbd></td><td>Reinforce a friendly ship or board a vacant hull. Requires transporter reach and enough crew to leave people aboard your ship. See boarding below.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="transport"><td>Transport <kbd>8</kbd></td><td>Reinforce a friendly ship or board a vacant hull. Requires transporter reach and enough crew to leave people aboard your ship. See boarding below.</td><td>Turn / Utility cycle (0.5 sd)</td></tr>
                   <tr data-guide-command="radio"><td>Radio <kbd>9</kbd></td><td>Read reachable radio traffic. Requires working radio; storm cores jam it in Reimagined.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="hyperspace"><td>Hyperspace <kbd>-</kbd></td><td>Confirm a blind jump. Weakens shields, escapes a tractor lock, and risks burning up or colliding on arrival.</td><td>Turn / Cycle</td></tr>
-                  <tr data-guide-command="self-destruct"><td>Self-destruct <kbd>=</kbd></td><td>Confirm destruction of your hull with a blast and shrapnel that can hit other ships. Xanadu has an especially large blast.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="hyperspace"><td>Hyperspace <kbd>-</kbd></td><td>Confirm a blind jump. Weakens shields, escapes a tractor lock, and risks burning up or colliding on arrival.</td><td>Turn / Cycle (1.0 sd)</td></tr>
+                  <tr data-guide-command="self-destruct"><td>Self-destruct <kbd>=</kbd></td><td>Confirm destruction of your hull with a blast and shrapnel that can hit other ships. Xanadu has an especially large blast.</td><td>Turn / Cycle (1.0 sd)</td></tr>
                   <tr data-guide-command="pass"><td>Pass turn <kbd>P</kbd></td><td>Hold position. In real time, Hold position cancels your course; it does not advance the paused clock.</td><td>Turn / Free hold</td></tr>
                   <tr data-guide-command="autopilot"><td>Autopilot <kbd>`</kbd></td><td>Let your captain act for one turn; in real time toggle automatic conn, the control of your ship.</td><td>Turn / Free toggle</td></tr>
                   <tr data-guide-command="resign"><td>Resign <kbd>Esc</kbd></td><td>Confirm handing Federation command to autopilot and watch the rest of the war. This is final.</td><td>Ends player command</td></tr>
@@ -568,24 +701,29 @@
                 <caption>Reimagined commands and configuration.</caption>
                 <thead><tr><th scope="col">Control / key</th><th scope="col">Use and requirements</th><th scope="col">Turn-based / real time</th></tr></thead>
                 <tbody>
-                  <tr data-guide-command="fleet"><td>Fleet orders <kbd>F</kbd></td><td>Read the fleet's standing orders, prizes, captains, and condition.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="launch"><td>Launch drones <kbd>D</kbd></td><td>Open the command carrier's unspent bay. Other carriers can receive a launch standing order.</td><td>Turn / Cycle</td></tr>
-                  <tr data-guide-command="ion"><td>Ion <kbd>I</kbd></td><td>Fire a shield and subsystem suppression beam. Requires an ion emitter and target in range.</td><td>Turn / Cycle</td></tr>
-                  <tr data-guide-command="spread"><td>Spread <kbd>T</kbd></td><td>Fire an area torpedo salvo. Requires spread tubes and target in range; nearby allies risk splash.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="fleet"><td>Fleet orders <kbd>F</kbd></td><td>Open the Fleet Command drawer and inspect standing orders, fleet signals, prizes, captains, and condition.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="fleet-signal"><td>Fleet signals (Fleet drawer)</td><td>Broadcast a radio-gated doctrine signal (Line abreast, General pursuit, Damage control, or Relay surge) assigning standing orders and stances to wingmen in radio contact.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="sensor-ping"><td>Sensor ping <kbd>V</kbd></td><td>Emit a 1-stardate active sensor pulse that widens scanner/mapper reach 1.5× and doubles nebula reveal, while broadcasting your own bearing through cover. Breaks silent running.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="launch"><td>Launch drones <kbd>D</kbd></td><td>Open the command carrier's unspent bay. Other carriers can receive a launch standing order.</td><td>Turn / Utility cycle (0.5 sd)</td></tr>
+                  <tr data-guide-command="drone-mode"><td>Drone wing mode</td><td>Re-task a friendly carrier's deployed drone wing between Screen, Harass, and Scout from the console or the carrier/drone menu.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="ion"><td>Ion <kbd>I</kbd></td><td>Fire a shield and subsystem suppression beam. Requires an ion emitter and target in range.</td><td>Turn / Cycle (1.0 sd)</td></tr>
+                  <tr data-guide-command="spread"><td>Spread <kbd>T</kbd></td><td>Fire an area torpedo salvo. Requires spread tubes and target in range; nearby allies risk splash.</td><td>Turn / Cycle (1.0 sd)</td></tr>
                   <tr data-guide-command="disengage"><td>Disengage <kbd>X</kbd></td><td>Burn away from the nearest enemy. Requires engines, an enemy, and freedom from a tractor lock.</td><td>Turn / Free course change</td></tr>
-                  <tr data-guide-command="orders"><td>Friendly hull menu</td><td>Assign a standing order; targeted orders ask for a ward or target.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="tow-start tow-release"><td>Maintain tow / Release tow</td><td>Select an active crewed friendly hull within tractor range and at least 5 units away. Establish one tow, then move both hulls together at reduced speed. Release before docking the passenger, using directed pulls, jumping, or handing conn to autopilot.</td><td>Turn / Cycle</td></tr>
+                  <tr data-guide-command="orders"><td>Friendly hull menu / Fleet drawer</td><td>Assign a standing order (Focus, Hold, Withdraw, Hold relay, Rally, Rescue, Recover prize, Escort, Screen, Intercept, Board, or Launch); targeted orders ask for a ship, relay, or waypoint.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="tow-start tow-release"><td>Maintain tow / Tractor slingshot / Release tow</td><td>Select an active crewed friendly hull within tractor range and at least 5 units away. Maintain tow carries both hulls at reduced pull speed; Tractor slingshot adds an operational passenger's working engines to your pull (capped by tug speed). Release before docking, directed pulls, jumping, or autopilot.</td><td>Turn / Utility cycle (0.5 sd)</td></tr>
+                  <tr data-guide-command="queue-action clear-queue"><td>Follow-up queue (real time)</td><td>Queue one follow-up action from a ship menu, target prompt, or console while paused or cooling down, or press Cancel on the queued order bar to clear it. Executes automatically when its lane finishes cycling.</td><td>Real-time only / Free</td></tr>
                   <tr data-guide-command="refit"><td>Refit in friendly hull menu</td><td>Choose one refit per hull per battle inside an allied dockyard ring.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="power"><td>Reactor power</td><td>Adjust console sink pips within the current reactor budget.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="stance"><td>Combat stance</td><td>Set Standard, Firing, or Evasive in the console or a friendly hull menu.</td><td>Free / Free</td></tr>
-                  <tr data-guide-command="facing arcFocus"><td>Helm and shield focus</td><td>Turn the hull or choose the arc recovered first; also available in friendly hull menus.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="power"><td>Reactor power</td><td>Adjust console sink pips within the current reactor budget, or click Auto-distribute surplus to invest spare reactor and held-relay power across priority sinks.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="stance"><td>Combat stance</td><td>Set Standard, Firing, Evasive, or Silent running in the console, Fleet drawer, or a friendly hull menu. Silent halves detection signature but takes weapons offline and halves shield regeneration.</td><td>Free / Free</td></tr>
+                  <tr data-guide-command="facing arcFocus"><td>Helm and shield focus</td><td>Turn the hull (within its builder's turn-rate budget) or choose the arc recovered first; also available in friendly hull menus.</td><td>Free / Free</td></tr>
                 </tbody>
               </table>
             </div>
             <p><kbd>Tab</kbd> passes only when focus is away from interactive controls; on a button, link, or form it navigates normally. Use <kbd>P</kbd> for a deliberate pass. Hyperspace, self-destruct, and resign require confirmation. <b>Cancel</b> closes a prompt without accepting an action.</p>
+            <p><b>Panel and view hotkeys (free, never spend a turn):</b> <kbd>[</kbd> toggles Battle journal, <kbd>]</kbd> toggles Command console, <kbd>M</kbd> toggles Mission report, <kbd>O</kbd> toggles the Reimagined Objective bar, <kbd>Z</kbd> toggles Focus mode, and <kbd>?</kbd> or <kbd>K</kbd> toggles the Map legend. <kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd> cycles visible contacts, <kbd>E</kbd> focuses the nearest visible hostile, and <kbd>H</kbd> recenters on your flagship.</p>
             <p>The <b>Battle journal</b> keeps your last twelve command cards in <b>Your ship</b>, independently of fleet traffic. Expand a card for its confirmed consequences; traveling ordnance stays pending until its later result arrives. <b>Battle developments</b> highlights observable milestones. Expand <b>Fleet traffic</b> for other available reports or <b>Full available journal</b> to filter retained events. While reading older entries, new arrivals are counted; <b>Return to latest</b> brings you back. The journal is saved with the battle and reports when older detail has been discarded. Information reports appear in the mission panel.</p>
             <figure class="guide-figure">
-              <img src="assets/guide/report.png" width="776" height="190" alt="Roll call lists hull names with coordinates, distance, status, shields, and crew." loading="lazy">
+              <img src="assets/guide/report.png" width="776" height="319" alt="Roll call lists hull names with coordinates, distance, status, shields, and crew." loading="lazy">
               <figcaption>Read status alongside crew and shields: a vacant frame can be boarded; a destroyed wreck cannot. <a href="assets/guide/report.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
           </section>
@@ -606,21 +744,22 @@
               <p>Enable <b>Precision fire</b> in New game. The phaser prompt adds <b>Called system</b> and <b>Phaser power</b>. Standard targeting damages normally. A called shot trades general damage for damage to the selected subsystem without crew casualties; shields still protect the target. Lower power can leave a surviving frame rather than destroying it. The enemy continues using standard volleys.</p>
             <p>With Precision fire or Reimagined rules, a crewed hull stripped of engines, phasers, and photons can strike its colors at the stardate boundary and become vacant. Starbases, neutral merchants, and your command ship while you retain command are exempt. Confirm vacant status before trying to board.</p>
               <figure class="guide-figure">
-              <img src="assets/guide/precision.png" width="420" height="406" alt="The phaser prompt selects Engines and 50 percent power for a called shot." loading="lazy">
+              <img src="assets/guide/precision.png" width="420" height="518" alt="The phaser prompt selects Engines and 50 percent power for a called shot." loading="lazy">
               <figcaption>This example targets Engines at half power. Shields still protect the target, and neither accuracy nor a surviving prize is guaranteed. <a href="assets/guide/precision.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </section>
             <figure class="guide-figure">
-              <img src="assets/guide/combat.png" width="774" height="150" alt="An expanded Your ship card confirms Argo’s phaser hit on Firebreather and the resulting shield and fore-arc damage." loading="lazy">
+              <img src="assets/guide/combat.png" width="774" height="109" alt="An expanded Your ship card confirms Argo’s phaser hit on Firebreather and the resulting shield and fore-arc damage." loading="lazy">
               <figcaption>Read the confirmed consequence in your own command card: this hit removed four shields from the target’s fore arc. Fleet activity cannot evict your last twelve command cards. <a href="assets/guide/combat.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
           </section>
-          <section id="guide-fleet" tabindex="-1">
+          <section id="guide-fleet" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Reimagined fleet command</h3>
             <p id="guide-extended" tabindex="-1">The former fleet-command reference is now part of <a href="#guide-fleet">Reimagined fleet command</a>. Choose Reimagined in New game to use these systems.</p>
-            <h4>Give a standing order</h4>
-            <p>Click a friendly active hull and choose <b>Focus with fleet</b>, <b>Hold position</b>, <b>Withdraw</b>, <b>Escort…</b>, <b>Screen…</b>, or <b>Intercept…</b>. Escort follows a friendly ward; Screen protects one against nearby threats; Intercept pursues a named enemy. Board and Launch drones are available for suitable targets or carriers. Targeted choices ask for the target.</p>
-            <p>Orders are free and persist until changed. In radio contact, the hull acknowledges immediately; out of contact, the result says the order will arrive next stardate. Check <b>Fleet orders</b> (<kbd>F</kbd>) for pending or current orders. Your own hull follows its standing order when autopilot has the conn. Without Xanadu, Withdraw heads toward the fleet rather than a base.</p>
+            <h4>Give a standing order or fleet signal</h4>
+            <p>Click a friendly active hull (or open the <b>Fleet Command</b> drawer with <kbd>F</kbd>) and choose <b>Focus with fleet</b>, <b>Hold position</b>, <b>Withdraw</b>, <b>Hold relay…</b>, <b>Rally…</b>, <b>Rescue</b>, <b>Recover prize</b>, <b>Escort…</b>, <b>Screen…</b>, or <b>Intercept…</b>. Escort follows a friendly ward; Screen protects one against nearby threats; Intercept pursues a named enemy; Hold relay posts the ship inside a chosen relay node; Rally sends it to hold a sector waypoint; Rescue dispatches a tractor-equipped wingman to haul a stranded friendly hull home; Recover prize sends a transporter-equipped ship to board and escort a vacant derelict. Board and Launch drones remain available for suitable targets or carriers. Targeted choices ask for the target, relay, or coordinates.</p>
+            <p>Inside the Fleet Command drawer, radio-gated <b>Fleet signals</b> broadcast a doctrine change across all Federation wingmen currently in radio contact without spending a stardate: <b>Line abreast</b> screens the flagship and escorts support hulls in Standard stance, <b>General pursuit</b> orders focus fire in Firing stance, <b>Damage control</b> withdraws wounded hulls and shifts wingmen to Evasive stance, and <b>Relay surge</b> splits wingmen to capture and hold relay nodes. Holding a relay node also extends instant subspace radio coverage across <span data-guide-constant="TERRAIN.relayRadioRange">80</span> units around the node.</p>
+            <p>Orders are free and persist until changed. In radio contact (directly, via Xanadu, or via a held relay), the hull acknowledges immediately; out of contact, the result says the order will arrive next stardate. Check <b>Fleet orders</b> (<kbd>F</kbd>) for pending or current orders. Your own hull follows its standing order when autopilot has the conn. Without Xanadu, Withdraw heads toward the fleet rather than a base.</p>
             <p>In Reimagined, the <b>Objective</b> strip above the map ranks urgent extraction, deadline, observed-threat, and order notices. Open <b>Fleet order status</b> for details: <b>Standing</b> is the order still in force; <b>Pending replacement</b> has not arrived yet. Rescue and prize progress is a dated report, not a guarantee of the ship's present condition. Ordinary orders show intent and known limitations rather than predicted completion. The strip spends no turn.</p>
             <h4>Repair and refit during a battle</h4>
             <p>Bring an active friendly ship inside an allied Xanadu dockyard ring and let a stardate boundary resolve. Docking gradually recovers shields and crew, and repairs a unit of its worst-damaged subsystem. Confirm recovery in the narrative and condition report. Starbases, drones, and tractor-held ships do not dock. The base must be active, friendly, and have at least <span data-guide-percent="DOCKING.minBaseCondition">50%</span> of its shield capacity; a heavily damaged base cannot provide repairs or refits.</p>
@@ -631,24 +770,35 @@
             <h4>Choose a scenario</h4>
             <ul>
               <li><b>Cease hostilities — annihilation:</b> the standard surviving-alliance war.</li>
-              <li><b>Hold Xanadu:</b> keep the base standing until stardate <span data-guide-constant="SCENARIOS.defend-xanadu.stardates">30</span>. Losing the base fails the objective. This choice requires Xanadu in the loadout.</li>
-              <li><b>Hunt the hunter:</b> scan the hull commanded by your named hunter before it leaves the fight, then end the vendetta by destruction, surrender, or capture. If it leaves before you identify it, the opportunity is lost. Resting the pointer on a hull inside scanner reach identifies it exactly as the scan command does, so the hunt is a matter of getting close enough to read.</li>
+              <li><b>Hold Xanadu:</b> keep the base standing until stardate <span data-guide-constant="SCENARIOS.defend-xanadu.stardates">30</span>. Enemy alliances escalate their siege at stardates 10 and 20; losing the base fails the objective. This choice requires Xanadu in the loadout.</li>
+              <li><b>Hunt the hunter:</b> one enemy captain aboard any opposing warship has sworn to destroy you. Encrypted <b>Radio Intercept Clues</b> arrive every <span data-guide-constant="SCENARIOS.hunt-the-vendetta.clueInterval">5</span> stardates narrowing faction, hull class, and quadrant without leaking exact coordinates. Scan enemy hulls to identify your hunter, then end them — or, if another fleet destroys them before you scan them, shift to <b>Recover Flight Recorder</b> by approaching or scanning within <span data-guide-constant="SCENARIOS.hunt-the-vendetta.recorderRange">15</span> units of the wreck.</li>
+              <li><b>Prize War (Corsair rules):</b> first alliance to capture and hold (or dock) <span data-guide-constant="SCENARIOS.prize-war.targetPrizes">3</span> prizes wins the war, or win by being the last fleet standing.</li>
+              <li><b>Relay Dominance (King of the Sector):</b> <span data-guide-constant="SCENARIOS.relay-dominance.relayCount">3</span> relay nodes anchor the battlefield. Holding a majority of relays awards +1 Control Point per stardate; first alliance to <span data-guide-constant="SCENARIOS.relay-dominance.targetControl">25</span> CP (or last fleet standing) wins.</li>
             </ul>
             <p>The mission panel shows objective progress. Standard war endings can resolve before the scenario objective, so protect the fleet as well as the objective.</p>
             <details class="guide-examples"><summary>Example: a friendly hull’s standing orders</summary>
             <figure class="guide-figure">
-              <img src="assets/guide/fleet-orders.png" width="257" height="566" alt="A friendly hull menu lists standing orders including Hold position, Withdraw, Escort, Screen, and Intercept." loading="lazy">
+              <img src="assets/guide/fleet-orders.png" width="297" height="566" alt="A friendly hull menu lists standing orders including Hold position, Withdraw, Escort, Screen, and Intercept." loading="lazy">
               <figcaption>Choose an order for this hull, then check its acknowledgement or pending delivery in Fleet orders. <a href="assets/guide/fleet-orders.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </details>
           </section>
-          <section id="guide-reimagined" tabindex="-1">
+          <section id="guide-reimagined" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Reimagined tactics</h3>
             <h4>Allocate reactor power</h4>
-            <p>Expand <b>Reactor power</b> in the console. The spent / budget readout limits your allocation across <b>shields, weapons, engines, sensors, and tractor</b>; use each sink's minus and plus pips. Setting power is free and saved. Lower another allocation if the reactor cannot spare the power. Reactor damage reduces the budget; docking and Reactor upgrade can restore or increase it.</p>
+            <p>Expand <b>Reactor power</b> in the console. The spent / budget readout limits your allocation across <b>shields, weapons, engines, sensors, and tractor</b>; use each sink's minus and plus pips. Setting power is free and saved. Lower another allocation if the reactor cannot spare the power. Reactor damage scales sinks proportionally rather than zeroing engines outright; docking and Reactor upgrade can restore or increase the budget. When spare capital reactor capacity or held relay bonuses create unspent surplus, click <b>Auto-distribute surplus</b> to invest it across priority sinks up to the <span data-guide-percent="POWER.overcharge">150%</span> overcharge cap in one click.</p>
             <p>Weapons power scales damage, engines scale movement, sensors scale scanner/mapper/radio/transporter reach, and tractor scales pull. Surplus shield allocation regenerates shields at stardate boundaries. The live effectiveness readout shows the trade you are making; allocating beyond a sink's useful ceiling gives no further benefit.</p>
-            <h4>Use stance, heading, and shield arcs</h4>
-            <p>Expand <b>Combat stance</b>: Standard is neutral; Firing improves your accuracy while making you easier to hit; Evasive protects you at the expense of your accuracy. Stance is free and persistent, and friendly hull menus can set it too.</p>
+            <h4>Use stance, active sensors, heading, and shield arcs</h4>
+            <p>Expand <b>Combat stance</b>: <b>Standard</b> is neutral; <b>Firing</b> improves your accuracy while making you easier to hit; <b>Evasive</b> protects you at the expense of your accuracy; <b>Silent</b> (silent running) halves your detection signature at the cost of taking weapons offline and halving shield regeneration. Stance is free and persistent, and both the Fleet Command drawer and friendly hull menus can set it too.</p>
+            <p><b>Active sensor ping</b> (<kbd>V</kbd>) emits a free 1-stardate sensor pulse from the command console that widens scanner and mapper reach by 1.5× and doubles nebula reveal range, while broadcasting your own bearing through cover and breaking silent running.</p>
+            <h4>Faction signature hardware</h4>
+            <p>In Reimagined wars, each alliance's shipyards build distinct signature hardware into every hull — keyed to the original builder so captured prizes keep their builder's traits:</p>
+            <ul>
+              <li><b>Federation — Modular Bays:</b> dockyard repairs +1 extra subsystem unit per stardate; balanced reactor and 120°/stardate helm.</li>
+              <li><b>Axis — Overdrive Thrusters:</b> 150°/stardate helm turn rate (+30°); reinforced 1.3× fore shield arc and thinner 0.7× aft arc.</li>
+              <li><b>Bloc — Focused Capacitors:</b> halves asteroid cover miss penalty and adds +2 phaser range (32); heavier 90°/stardate helm.</li>
+              <li><b>Cabal — Gravitic Projectors:</b> +5 tractor range (40), +20% tractor pull, and −2 nebula detection signature.</li>
+            </ul>
             <p>Expand <b>Helm and shield focus</b> to turn without moving or prioritize shield recovery. Crewed ships have fore, starboard, aft, and port arcs; the bow is strongest and stern weakest. Aimed primary weapon hits burn the struck arc first, with some overflow bleeding to other arcs and the rest reaching crew and systems. Low shields on an exposed arc can admit damage despite shields elsewhere. Blasts, ion, collisions, rocks, and secondary spread splash distribute damage across arcs. Weapons can fire in every direction; heading affects protection.</p>
             <p>Moving sets your heading, and heading turns at a limited rate per stardate — a flank or an about-face takes time, and mid-turn you expose a quarter arc; the weak aft arrives only with the completed turn. Free Helm turns rotate at the same rate. In turn-based Reimagined, when a maneuver leaves an enemy within your guns' reach, the burn opens a volley window: fire from where the burn left it at a composite miss penalty — evasive pays nothing (weaving on the move is its story), and a firing-stance hull loses its aim bonus on the move — or Pass to hold your fire. With nothing in reach the maneuver ends the stardate exactly as it always has, and firing first ends it too. Shield focus routes regeneration, engine flushes, and docking recovery into the chosen arc first; Auto restores the weakest first. Drones have no shield arcs.</p>
             <p>An aimed volley that lands flares on the shield arc that threw it, so which quarter is taking the fight is visible as it happens rather than only afterwards in the scarring; ion and spread splash reach the frame without favouring a side and so flare nowhere, and a miss flares nowhere because nothing was struck. A destroyed hull leaves a debris field where it fell for the rest of the engagement. Both are presentation: nothing in the rules reads them, and both collapse under reduced-motion like every other impact effect.</p>
@@ -664,10 +814,11 @@
               <li><b>Ion storm:</b> the core jams weapons and radio; the outer ring worsens firing accuracy and reduces radio reach. Engines and tractor still allow an escape.</li>
               <li><b>Relay:</b> an eligible hull inside at stardate end holds the node for its alliance, increasing its reactor budgets. Tractor-held hulls cannot claim it. Competing alliances contest the node; leaving relinquishes it. The colored ownership ring is public information. Enemy captains garrison and contest nodes under their war strategies, so a node you camp is a node they will come at.</li>
             </ul>
+            <p><b>Volatile Space (opt-in):</b> tick <b>Volatile Space</b> under Reimagined options to enable dynamic battlefield hazards. Nebulae and ion storms drift <span data-guide-constant="VOLATILE.driftMin">1</span>–<span data-guide-constant="VOLATILE.driftMax">2</span> units per stardate along deterministic vectors, and periodic <b>Solar Flares</b> are telegraphed <span data-guide-constant="VOLATILE.flareWarningLead">2</span> stardates ahead in the Objective strip and map banner before pausing shield regeneration and expanding ion storm rings by +<span data-guide-constant="VOLATILE.flareStormExpand">4</span> units for that stardate.</p>
             <p><button type="button" class="secondary tiny" data-practice-start="hold-relay">Practice holding a relay</button></p>
             <h4>Tow, board, and reinforce</h4>
             <p>Choose <b>Direct tow…</b> from an eligible enemy or friendly distress hull's menu to aim your tractor pull at coordinates or another hull. You choose direction, not extra pulling distance. It costs the normal tractor action or real-time cycle. Immovable hulls, broken tractor hardware, and range can prevent the order. A friendly distress hull can also be towed home.</p>
-            <p><b>Maintain tow</b> is available in ordinary Reimagined games and the rescue prototype. Establish it once, then use normal movement: both ships keep their current separation and move at the lower of engine and tractor capacity. In real time they follow your plotted course together. Engines previews both destinations; known hull obstructions or map edges refuse a maneuver, and a newly encountered obstruction stops a real-time course. Both ships remain exposed to weapons, collisions and asteroid strikes. The passenger can defend itself but does not independently maneuver. Loss of the tug, tractor power, friendly ownership, command, or the connection ends the tow with a journal notice. <b>Release tow</b> frees the passenger for movement and docking repairs.</p>
+            <p><b>Maintain tow</b> and <b>Tractor slingshot</b> are available in ordinary Reimagined games and the rescue prototype. Establish Maintain tow once, then use normal movement: both ships keep their current separation and move at the lower of engine and tractor capacity. When towing an operational friendly hull with working, powered engines, choose <b>Tractor slingshot</b> to combine the passenger's own engines with your tractor pull (capped by the tug's drive speed) so fast cruisers or scouts can sling slower artillery hulls across the field. In real time they follow your plotted course together. Engines previews both destinations; known hull obstructions or map edges refuse a maneuver, and a newly encountered obstruction stops a real-time course. Both ships remain exposed to weapons, collisions and asteroid strikes. The passenger can defend itself but does not independently maneuver. Loss of the tug, tractor power, friendly ownership, command, or the connection ends the tow with a journal notice. <b>Release tow</b> frees the passenger for movement and docking repairs.</p>
             <p>In <b>Rescue at the Belt</b>, select Sentinel → <b>Maintain tow</b>, then use Engines or click the map to approach the beacon. <b>Either linked ship entering the ring evacuates both ships together</b>, provided the tow survives combat. Keep the tow attached. Aim for elapsed stardate 16; late recovery remains possible through the final evacuation at 22. For a one-off repositioning pull, choose <b>Single pull toward extraction…</b>: this still requires Sentinel itself to enter the ring. An ordinary tractor pull reels the target toward your ship and can collide with it. A predicted collision with a visible hull requires an explicit acknowledgment; the preview does not predict later enemy moves.</p>
             <p>To delegate in the turn-based prototype, select <b>Bulwark → Rescue Sentinel</b>. That captain approaches, establishes a maintained tow on one turn, then hauls the pair to extraction on subsequent turns. Swift can also rescue, but its smaller tractor makes hauling slower. An unconfigured tug uses balanced reactor power; explicit manual allocations are preserved. The operation panel shows approach, connection, hauling, completion and blockers. Continue commanding Argonaut and advancing turns normally. Replace the tug's order with <b>Hold</b> or <b>Withdraw</b> to cancel; out-of-contact replacements take effect when delivered next stardate. Taking command of the tug releases its delegated link and suspends its order while you command it. Rescue orders currently apply only to this prototype; ordinary Reimagined retains manual maintained towing.</p>
             <p>In the prototype, select <b>Swift → Recover prize</b> to investigate Wayfarer while Bulwark rescues Sentinel. Boarding commits up to 10 crew, leaving at least one aboard the captain’s ship. The prize and captain then withdraw independently under their real engine limits; a small prize crew slows Wayfarer. Capture alone is not recovery: the prize must enter the beacon before final evacuation. Progress continues after the boarding captain evacuates. Replacing the captain’s order does not undo the crew transfer or stop Wayfarer; select the prize to change its own orders. Damaged or unpowered prize engines need repair or a manual tow. Keep Argonaut outside the beacon until the other tasks finish if you want to avoid taking command of a still-withdrawing ship.</p>
@@ -676,85 +827,85 @@
             <p><button type="button" class="secondary tiny" data-practice-start="tow-position">Practice towing</button> <button type="button" class="secondary tiny" data-practice-start="disable-capture">Practice taking a prize</button></p>
             <h4>Use new hulls and weapons</h4>
             <p>Interceptors favor speed; artillery favors powerful long-range fire; carriers provide crew, towing, and a drone bay. Hardware determines which weapons appear. <b>Ion</b> (<kbd>I</kbd>) consumes shields and burns subsystem units without killing crew; a disabled hull may become a prize. <b>Spread</b> (<kbd>T</kbd>) hits its primary target and splashes nearby hulls with damage decreasing by distance. The shooter is spared, but its allies are not. A missed salvo produces no splash. In real time, spread damage waits for the ballistic impact.</p>
-            <p>Flying a carrier, <b>Launch drones</b> (<kbd>D</kbd>) spends an action or cycle to release its wing. A carrier's Launch drones standing order waits until an enemy closes. The wing escorts its carrier and engages threats; you can give drones standing orders. Drones are uncrewed, unboardable, and excluded from victory counts. They can fight after losing the carrier, but go dark when their alliance has no crewed hull left.</p>
+            <p>Flying a carrier, <b>Launch drones</b> (<kbd>D</kbd>) spends an action or cycle to release its wing. A carrier's Launch drones standing order waits until an enemy closes. Once deployed, re-task the carrier's live wing for free between <b>Screen</b> (escort the carrier), <b>Harass</b> (disrupt an enemy flank), and <b>Scout</b> (push ahead into fog and nebulae to spot contacts) from the command console or the carrier/drone menu. You can also give individual drones standing orders. Drones are uncrewed, unboardable, and excluded from victory counts. They can fight after losing the carrier, but go dark when their alliance has no crewed hull left.</p>
             <p>A carrier launches one complement during a battle; the battle dockyard cannot refill it. A captured carrier brings its existing wing. Campaign dockyards can sell a bay rebuild <em>between battles</em>.</p>
             <h4>Respond to encounters</h4>
             <p>Derelicts offer vacant frames to board. A friendly distress hull can be towed toward home or helped by transferring crew; remember that a tractor-held hull cannot receive docking recovery. Leave it too long and its crew abandons it. Neutral merchants avoid warships and depart after a limited visit. They do not count toward victory or relay control; a transporter party can seize one as a prize.</p>
             <details class="guide-examples"><summary>Example: a relay changes the reactor budget</summary>
             <figure class="guide-figure">
-              <img src="assets/guide/relay-power.png" width="776" height="681" alt="The expanded Reactor power panel shows sink allocations, their effects, and the budget with a Federation relay held." loading="lazy">
+              <img src="assets/guide/relay-power.png" width="776" height="808" alt="The expanded Reactor power panel shows sink allocations, their effects, and the budget with a Federation relay held." loading="lazy">
               <figcaption>An uncontested held relay adds reactor capacity. Spend within the displayed budget and check the resulting engine, sensor, weapon, and tractor effects. <a href="assets/guide/relay-power.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </details>
           </section>
-          <section id="guide-realtime" tabindex="-1">
+          <section id="guide-realtime" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Real-time play — Reimagined</h3>
             <h4>Pause, plan, and resume</h4>
-            <p>Use <b>Pause / Resume</b> above the map, or <kbd>Space</kbd> while focus is away from controls. Commands remain available while paused, subject to readiness. Use the speed buttons or <kbd>,</kbd> / <kbd>.</kbd> to change pacing; speed changes how quickly simulation time passes, not weapon damage.</p>
+            <p>Use <b>Pause / Resume</b> above the map, or <kbd>Space</kbd> while focus is away from controls. Commands remain available while paused, subject to readiness. Use the speed buttons or <kbd>,</kbd> / <kbd>.</kbd> to change pacing; speed changes how quickly simulation time passes, not weapon damage. Open <b>Auto-pause</b> beside the speed buttons to toggle local client-side pauses on <b>Hull hit</b>, <b>Enemy in reach</b>, <b>Red Alert</b>, or <b>Arrival</b>.</p>
             <p>Opening the user guide suspends a live real-time battle with <b>Paused for help</b>. Close or <kbd>Escape</kbd> returns you to the controls with the battle still paused. Press <b>Resume</b> when ready. Gameplay shortcuts remain inactive while the guide owns focus.</p>
             <h4>Plotting is different from arriving</h4>
             <p>An engine order sets a destination; the drive flies there continuously at its current engine effectiveness. You can replace the course freely, even while paused. <b>Hold position</b> (<kbd>P</kbd>) clears it. <b>Disengage</b> plots a burn away from the nearest threat. The cyan ring shows one stardate's engine reach; it does not limit a distant destination.</p>
-            <h4>Read the shared command cycle</h4>
-            <p>Weapons, shields, tractor, hyperspace, transport, drone launch, and self-destruct share one simulation-time cycle. Once accepted, the next of these must wait until readiness recovers. Reports, settings, and course changes remain free. While paused, simulation time and cooldown recovery stop; Resume lets them progress. Canceling or receiving a refusal does not consume readiness.</p>
+            <h4>Dual command lanes and follow-up queue</h4>
+            <p>Real-time commands run on two uncoupled simulation-time lanes: the <b>weapon cycle (<span data-guide-constant="REALTIME.volleyInterval">1</span> stardate)</b> covers phasers, photons, spread, ion, tractor, hyperspace, and self-destruct; the independent <b>utility cycle (<span data-guide-constant="REALTIME.utilityInterval">0.5</span> stardates)</b> covers shield flushes, crew transport/boarding, maintained towing, and carrier drone launch. Firing weapons never locks out a shield flush or boarding party, and vice versa. Reports, settings, and course changes remain free. While paused or waiting on a lane, use the inline <b>Queue</b> button (or <b>Queue follow-up</b> in a target prompt) to arm one queued follow-up order — shown in the console with a <b>Cancel</b> button — that fires automatically the instant its lane finishes cycling. While paused, simulation time and cooldown recovery stop; Resume lets them progress.</p>
             <h4>Wait for ballistic impacts</h4>
             <p>Photons and spread torpedoes travel through space before detonating. A launched shot is not a confirmed hit: a moving target can evade, and a warhead can arrive in empty space. Its command card in <b>Your ship</b> links the later impact and its time. An unobserved result reads <b>outcome unknown</b>. Phasers and ion resolve as instant beams. Tractor tows move smoothly; a tow or ordered ram can collide during travel.</p>
             <h4>Take back the conn</h4>
             <p><b>Autopilot</b> (<kbd>`</kbd>) toggles automatic conn: the captain chooses your ship's orders at stardate boundaries. A manual burn or volley takes control back. Other captains, docking, regeneration, relay ownership, and encounters still resolve at boundaries while hulls move between them.</p>
             <figure class="guide-figure">
-              <img src="assets/guide/realtime.png" width="776" height="735" alt="The tactical map header shows Paused, Resume, and the 1×, 2×, and 4× speed controls." loading="lazy">
+              <img src="assets/guide/realtime.png" width="776" height="703" alt="The tactical map header shows Paused, Resume, and the 1×, 2×, and 4× speed controls." loading="lazy">
               <figcaption>Pause before planning. Resume advances simulation time; speed controls change its pace. A plotted course needs running time to reach its destination. <a href="assets/guide/realtime.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             <details class="guide-examples"><summary>Example: command readiness while paused</summary>
             <figure class="guide-figure">
-              <img src="assets/guide/realtime-console.png" width="776" height="547" alt="The real-time console shows a spent shared command cycle, Hold position, and Automatic conn." loading="lazy">
+              <img src="assets/guide/realtime-console.png" width="776" height="625" alt="The real-time console shows a spent shared command cycle, Hold position, and Automatic conn." loading="lazy">
               <figcaption>The prior shot spent the shared cycle. Plotting a course is free, but the timer cannot recharge while paused. Hold position cancels the course; Automatic conn lets your captain choose orders. <a href="assets/guide/realtime-console.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </details>
           </section>
-          <section id="guide-campaign" tabindex="-1">
+          <section id="guide-campaign" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Sector campaign — Reimagined</h3>
             <h4>Travel and enter a battle</h4>
-            <p>Choose <b>Sector campaign</b> in New game. On the sector screen, click a system to inspect it and follow connected bright routes using <b>Travel</b>. At an enemy system choose <b>Engage</b> to command the turn-based battle yourself or <b>Auto-resolve</b> to let your captains fight it. Auto-resolve applies real losses and gains to your campaign fleet. Travel can be blocked by an engagement or defensive raid awaiting resolution.</p>
+            <p>Choose <b>Sector campaign</b> in New game (optionally enabling <b>Real-time campaign battles</b> so standard sector engagements run in pausable real time). On the sector screen, click a system to inspect it and follow connected bright routes using <b>Travel</b>. At an enemy system choose <b>Engage</b> to command the battle yourself or <b>Auto-resolve</b> to let your captains fight it. Middle columns also host <b>Operation Nodes</b> (<b>Rescue at the Belt</b>, <b>Contested Recovery</b>, and <b>Break the Blockade</b> — always fought turn-based) that award typed strategic consequences when won: <b>Survey Intel</b> (revealing forward enemy fleet rosters and terrain), <b>Supply Cache</b> (+1 free Dockyard Overhaul Voucher), or <b>Staging Disruption</b> (cutting forward enemy garrison budgets). Unclaimed systems act as <b>Deep-Space Drift Nodes</b> where your fleet chooses <b>Explore (+1 turn)</b> for seeded salvage, derelicts, convoys, or telemetry caches, or <b>Bypass (0 turns)</b> to press on immediately. The final objective is an <b>Enemy Starbase Fortress</b> anchored by a fortified enemy citadel.</p>
             <h4>Understand what carries forward</h4>
-            <p>After a finished engagement, return with the displayed sector control. Surviving fleet hulls carry shields, crew, damaged systems, prizes, captains, kills, and spent drone bays forward — and the battle scarring those wounds left on the frame, so a prize taken early in a campaign still wears the burns it was taken with. Orders, power allocations, stance, facing, and positions reset for the next engagement. Read the veteran fleet condition and campaign report before fighting again.</p>
-            <p>Capturing an enemy system earns credits; carrying out a new prize earns its one-time class bounty. Capturing the enemy home objective wins the campaign. Losing the entire carried fleet or losing Xanadu in a defense ends it.</p>
+            <p>After a finished engagement, return with the displayed sector control. Surviving fleet hulls carry shields, crew, damaged systems, prizes, captains, kills, and spent drone bays forward — and the battle scarring those wounds left on the frame, so a prize taken early in a campaign still wears the burns it was taken with. Veteran captains who earn 2 kills or survive 2 engagements unlock a deterministic <b>Captain Specialization</b> badge (<b>Gunnery</b>, <b>Helm</b>, <b>Damage Control</b>, or <b>Boarding</b>) with passive deployment or economy bonuses. An enemy flagship or ace that survives a clash may return across the sector as a recurring <b>Scarred Nemesis</b> tracked in its own dossier card until defeated. Orders, power allocations, stance, facing, and positions reset for the next engagement. Read the veteran fleet condition and campaign report before fighting again.</p>
+            <p>Capturing an enemy system earns credits; carrying out a new prize earns its one-time class bounty. Capturing the enemy home fortress wins the campaign. Losing the entire carried fleet or losing Xanadu in a defense ends it.</p>
             <p>After returning, expand the <b>Debrief</b> to compare entering condition with new damage, survivors, losses, prizes, and the actual credit change. <b>Reopen engagement debriefs</b> reads saved results without awarding anything again. Under <b>Your fleet</b>, expand a ship’s service record for confirmed milestones. The <b>Campaign memorial</b> retains lost hulls; a lost hull does not establish its captain’s fate.</p>
             <p>The latest 50 engagement details and 24 milestones per hull are retained alongside lifetime counts and final losses. Older or unavailable detail is labelled explicitly. Docking alone is not recorded as a rescue.</p>
             <h4>Buy dockyard services</h4>
-            <p>At Xanadu or another Federation-held system, expand <b>Dockyard offers</b> between engagements. Each lists its credit cost: shield repair, crew replenishment, system overhaul, refits, spent drone-bay rebuilds, and new commissions. Select an affordable eligible offer and check the changed credit balance and hull condition. Refits can be purchased again within hardware limits; commissions are limited by the purchase point budget, while prizes do not spend it. Paid services do not consume a battle stardate. A <b>system overhaul</b> is also the only thing that refinishes a hull's battle scarring, since it strips the frame open anyway; shield repair and crew replenishment leave the marks where they are.</p>
+            <p>At Xanadu or another Federation-held system, expand <b>Dockyard offers</b> between engagements. Rebalanced veteran repair pricing keeps repairing a battered veteran strictly cheaper than commissioning a fresh hull, and free <b>Overhaul Vouchers</b> (earned from Supply Cache operations, drift convoys, or scrapping heavy hulls) fully restore any damaged ship at zero credit cost. You can also <b>Scrap prize / Decommission</b> surplus non-flagship hulls for salvage credits, <b>Transfer crew</b> safely between docked ships, perform free <b>Modular refit swaps</b> to move installed refits onto another hull, rebuild spent drone bays, and commission new hulls within the purchase budget. Paid services do not consume a battle stardate. A <b>system overhaul</b> (or Overhaul Voucher) refinishes a hull's battle scarring as part of the rebuild.</p>
             <h4>Draws, abandonment, and raids</h4>
             <p>A draw or retreat at an enemy system leaves that system in enemy hands and carries out surviving hulls in their end condition. <b>Abandon engagement</b> confirms leaving the battle; abandoning a defense cedes the friendly node to its attacker. A drawn or stalled defense holds the friendly node if the fleet survives; losing or abandoning Xanadu's defense ends the campaign.</p>
             <p>Enemy alliances also contest systems, occupy empty ones, and raid yours as campaign turns advance. A raid at your fleet's system becomes a defensive engagement; a strike on Xanadu recalls the fleet home. Resolve that defense before traveling. Garrisons resolve raids elsewhere. The same aims appear inside a battle: an alliance that drew the raid strategy besieges a starbase during the engagement, and a relays alliance garrisons and contests the relay nodes. The <b>campaign report</b> tracks outcomes, holdings, credits, prizes, and aces.</p>
             <figure class="guide-figure">
-              <img src="assets/guide/campaign-route.png" width="776" height="527" alt="The sector chart places the fleet at Xanadu and shows linked routes through friendly, unclaimed, and hostile systems." loading="lazy">
+              <img src="assets/guide/campaign-route.png" width="776" height="543" alt="The sector chart places the fleet at Xanadu and shows linked routes through friendly, unclaimed, and hostile systems." loading="lazy">
               <figcaption>Select a connected system to inspect it before travel. Engagements and defensive raids can block the next move. <a href="assets/guide/campaign-route.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             <details class="guide-examples"><summary>Examples: debrief, veteran, and paid dockyard services</summary>
             <figure class="guide-figure">
-              <img src="assets/guide/campaign-debrief.png" width="774" height="507" alt="The debrief lists survivors and a captured prize, condition changes, milestones, and the actual credit change." loading="lazy">
+              <img src="assets/guide/campaign-debrief.png" width="774" height="529" alt="The debrief lists survivors and a captured prize, condition changes, milestones, and the actual credit change." loading="lazy">
               <figcaption>Use the debrief to distinguish new damage from the condition you brought into battle. Reopening it awards no additional credits. <a href="assets/guide/campaign-debrief.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             <figure class="guide-figure">
-              <img src="assets/guide/campaign-veteran.png" width="750" height="178" alt="An expanded service record lists a hull’s identity, lifetime totals, joining event, and a paid systems repair." loading="lazy">
+              <img src="assets/guide/campaign-veteran.png" width="750" height="191" alt="An expanded service record lists a hull’s identity, lifetime totals, joining event, and a paid systems repair." loading="lazy">
               <figcaption>A hull keeps its identity across engagements. This record confirms a paid repair; losing the hull does not establish its captain’s fate. <a href="assets/guide/campaign-veteran.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             <figure class="guide-figure">
-              <img src="assets/guide/campaign-dockyard.png" width="774" height="1302" alt="Expanded Dockyard offers list repairs, refits, commissions, and their credit costs." loading="lazy">
+              <img src="assets/guide/campaign-dockyard.png" width="754" height="2303" alt="Expanded Dockyard offers list repairs, refits, commissions, and their credit costs." loading="lazy">
               <figcaption>These are paid services between engagements. Inspect the cost and eligibility before purchase; battle docking follows separate recovery rules. <a href="assets/guide/campaign-dockyard.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             </details>
           </section>
-          <section id="guide-practice" tabindex="-1">
+          <section id="guide-practice" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Practice Reimagined tactics</h3>
             <p>Choose an exercise here or under <b>New game → Practice Reimagined tactics</b>. Each small, staged situation uses ordinary Reimagined commands. Read its objective and disclosed setup, inspect the named ship, then act. Hints follow confirmed progress and can be dismissed.</p>
             <div id="guide-practice-chooser"></div>
             <p><b>Retry</b> restores the exercise's opening, including its random sequence. Success offers the next exercise; <b>Return to previous game</b> restores your prior war or campaign. Practice has a separate save: reloading resumes the exercise, and no practice prize or credit enters a campaign. In real time, issue a course while paused, then use <b>Resume</b> to let it run.</p>
             <figure class="guide-figure">
-              <img src="assets/guide/practice.png" width="775" height="1035" alt="The tow practice briefing describes its setup and objective above the marked destination on the tactical map." loading="lazy">
+              <img src="assets/guide/practice.png" width="775" height="991" alt="The tow practice briefing describes its setup and objective above the marked destination on the tactical map." loading="lazy">
               <figcaption>Read the exercise goal and marked destination before acting. Retry restores the setup; Return to previous game restores your war or campaign. <a href="assets/guide/practice.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
             <figure class="guide-figure">
-              <img src="assets/guide/practice-complete.png" width="776" height="150" alt="The tow exercise confirms completion and offers Retry exercise, Next exercise, and Return to previous game." loading="lazy">
+              <img src="assets/guide/practice-complete.png" width="776" height="148" alt="The tow exercise confirms completion and offers Retry exercise, Next exercise, and Return to previous game." loading="lazy">
               <figcaption>Two ordinary directed tows reached the marked zone in this example. The completion panel confirms the objective; it does not transfer ships or rewards to your saved game. <a href="assets/guide/practice-complete.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
           </section>
@@ -769,14 +920,14 @@
               <li>These written procedures contain the essential instructions; images are optional examples. Use <a href="#guide-first-orders">First orders</a> as a short introduction, then follow the contents to the task you need.</li>
             </ul>
             <figure class="guide-figure">
-              <img src="assets/guide/classic.png" width="776" height="731" alt="The Reimagined tactical map uses green phosphor and letter glyphs with range rings and its legend." loading="lazy">
+              <img src="assets/guide/classic.png" width="776" height="659" alt="The Reimagined tactical map uses green phosphor and letter glyphs with range rings and its legend." loading="lazy">
               <figcaption>Classic view changes appearance. This example still uses Reimagined rules. <a href="assets/guide/classic.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
           </section>
           <section id="guide-save" tabindex="-1">
             <h3>Save and resume</h3>
             <p>The game autosaves in this browser's local storage. Reload to resume the saved war or campaign; accepted-command history is saved alongside it. Starting a new war or campaign retires the other session. A different browser, browser profile, or cleared site storage will not contain that save. Keep the current session if you want to preserve its progress. Each save also records which revision of the rules wrote it; if you resume a war saved under older rules, a notice says so — the war still plays normally, and the notice goes away on its own once the game saves again.</p>
-            <p><b>War chronicle.</b> The <b>War chronicle</b> button in the Battle journal's title bar keeps an account of the war you are flying, built from the same records the battle journal is built from and kept separately, so it is not cut short when the journal reaches its limit. It is written in two registers and says which is which. <b>The account</b> is filtered to what your flagship could actually see or hear — the same rule the journal uses — so it will not name a hull you never identified. <b>The casualty roll</b> is compiled from the fleet's returns after the fighting, so it can attribute a loss to the hull and weapon that caused it even when your own sensors never saw the shot; it is labelled as such, it only ever speaks of hulls that are gone, and where the returns name nobody it says so rather than guessing. A hull that struck its colours is never attributed to anyone, because the record does not carry one. The <b>battle report</b> at the foot is reproduced exactly as issued and is not filtered. The panel also holds the whole account as plain text, which you can copy or download and keep.</p>
+            <p><b>War chronicle, Memorable Moments, and Seed Challenges.</b> The <b>War chronicle</b> button in the Battle journal's title bar keeps an account of the war you are flying, built from the same records the battle journal is built from and kept separately, so it is not cut short when the journal reaches its limit. At the top, the verifiable <b>War Score Card</b> grades the engagement (<b>S / A / B / C / D</b>) with an FNV-1a checksum and compact <code>ARG1-…</code> <b>Seed Challenge</b> code, plus LAN-safe <b>Copy score</b>, <b>Copy challenge link</b> (<code>#challenge=</code>), and <b>Copy code</b> buttons so players can compete on identical seeded wars offline or over plain HTTP. <b>Memorable moments</b> surfaces authentic tactical highlights (tow-rams, prize captures and recaptures, heroic crippled survivals, ace milestones, self-destruct sacrifices, and rescues) while strictly respecting live fog-of-war visibility mid-war and marking post-war declassified highlights explicitly. Below, <b>The account</b> stays filtered to what your flagship could actually see or hear, <b>The casualty roll</b> is declassified from the fleet's returns after the fighting (and never fabricates attribution for a colors-strike), and the <b>battle report</b> at the foot is reproduced verbatim. The panel also holds the whole account as plain text, which you can copy or download and keep.</p>
             <p><b>Replays.</b> The same panel can <b>verify this war reproduces exactly</b> — rebuilding it from scratch out of the seed, the options and every command you issued, then comparing the result with the war you actually flew — and can <b>make a share link</b>. The link carries those decisions and nothing else: not the outcome, not the state, and no server is involved, so it fits in the address bar and works offline. Paste it to someone else and they watch your war rebuild itself, one stardate at a time, with controls to step, play, pause, change speed, restart and exit; it always opens paused so nothing moves before they have read what it is. Exiting returns them to their own war, which was never touched. Two limits are stated rather than hidden: a war flown with a custom fleet cannot be carried faithfully, because the fleet builder does not round-trip its own normalized output, and a war whose command log overflowed replays only from where the log begins. A link is also readable by anyone holding it, so it discloses every order you gave.</p>
           </section>
           <section id="guide-troubleshooting" tabindex="-1">

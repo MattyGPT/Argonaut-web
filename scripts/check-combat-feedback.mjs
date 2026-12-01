@@ -18,22 +18,26 @@ if (output) await mkdir(output, { recursive: true });
 const { browser } = await launchBrowser();
 const results = {};
 try {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  // Phase 1: isolated FX geometry fixture. Stub app.js (as check-arc-impact does)
+  // so app.js's ResizeObserver cannot redraw its default Classic war over the
+  // private Reimagined fixture while rAF samples beam endpoints during a glide.
+  const geometryPage = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  geometryPage.on('pageerror', (error) => errors.push(error.message));
+  await geometryPage.route('**/app.js', (route) => route.fulfill({ contentType: 'text/javascript', body: 'export {};' }));
   if (baseline) {
     const body = execFileSync('git', ['show', 'HEAD:ui/fx.js'], { encoding: 'utf8' });
-    await page.route('**/ui/fx.js', (route) => route.fulfill({ body, contentType: 'text/javascript' }));
+    await geometryPage.route('**/ui/fx.js', (route) => route.fulfill({ body, contentType: 'text/javascript' }));
   }
-  await page.goto(process.env.GAME_URL || 'http://localhost:8080');
+  await geometryPage.goto(process.env.GAME_URL || 'http://localhost:8080');
 
   // Real browser layout: clustered sprites, rectangular viewport, zoom/pan,
   // a target gliding away from its historical event position, and replay.
   for (const replay of [false, true]) {
-    results[replay ? 'replay' : 'live'] = await page.evaluate(async (replay) => {
+    results[replay ? 'replay' : 'live'] = await geometryPage.evaluate(async (replay) => {
       const { createGame } = await import('/game/state.js');
       const { renderGame, primeMoveMemory } = await import('/ui/render.js');
-      const { makeCamera } = await import('/ui/camera.js');
+      const { cameraWindow, makeCamera } = await import('/ui/camera.js');
       const { playEffects, replayEffects } = await import('/ui/fx.js');
       const scene = createGame({ seed: 'feedback-geometry', reimagined: true });
       const ids = ['fed-flagship', 'axis-flagship', 'bloc-flagship'];
@@ -41,12 +45,15 @@ try {
         ...ship, x: i ? 178 : 160, y: 160,
       }));
       primeMoveMemory(scene);
-      renderGame(scene, { shipArt: 'sprites', camera: { ...makeCamera(320, scene.ships[0]), cx: 170, cy: 160, zoom: 3 } });
+      const camera = { ...makeCamera(320, scene.ships[0]), cx: 170, cy: 160, zoom: 3 };
+      renderGame(scene, { shipArt: 'sprites', camera });
       const map = document.querySelector('#map');
+      const rect = map.getBoundingClientRect();
+      // Derive the isotropic camera window the exact way renderGame projects #map-field.
+      const win = cameraWindow(320, { ...camera, aspect: rect.width / rect.height });
       map.querySelector('svg.fx-layer')?.remove();
       const target = map.querySelector('[data-ship-id="axis-flagship"]');
       const event = { kind: 'phasers', fromId: 'fed-flagship', toId: 'axis-flagship', x1: 160, y1: 160, x2: 178, y2: 160, hit: true };
-      const win = { minX: 170 - 320 / 6, minY: 160 - 320 / 6, size: 320 / 3 };
       if (replay) replayEffects([event], map, 420, win);
       else playEffects([event], map, 'fed-flagship', win);
       await new Promise((resolve) => setTimeout(resolve, 35));
@@ -72,14 +79,18 @@ try {
       return { samples: samples.length, maxEndpointErrorPx: Math.max(...samples), eventUnchanged: event.x2 === 178 };
     }, replay);
   }
+  await geometryPage.close();
+
   if (!baseline) {
     for (const mode of ['live', 'replay']) {
-      assert.ok(results[mode].maxEndpointErrorPx < 2, `${mode}: endpoint misses the displayed hull`);
+      assert.ok(results[mode].maxEndpointErrorPx < 2, `${mode}: endpoint misses the displayed hull (${results[mode].maxEndpointErrorPx.toFixed(2)}px)`);
       assert.ok(results[mode].eventUnchanged);
     }
 
-    // Use the actual command pipeline and autosave, with plenty of fleet traffic.
-    await page.reload();
+    // Phase 2: full live app — command pipeline, autosave, theme switch, and real-time menu overlap.
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(process.env.GAME_URL || 'http://localhost:8080');
     await page.evaluate(async () => {
       const { createGame } = await import('/game/state.js');
       const game = createGame({ seed: 'feedback-commands' });

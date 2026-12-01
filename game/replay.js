@@ -179,13 +179,26 @@ export const seekReplay = (cursor, stardate) => {
 };
 
 /**
+ * Strip record bookkeeping and presentation-only top-level settings (`sound`)
+ * before comparing a live war against a rebuilt one. `replayOptionsFromGame`
+ * deliberately omits `sound`, so a live war with Tactical Sound on (or toggled
+ * mid-battle) must still compare equal to its sound-off rebuild.
+ */
+const normalizeForReplay = (game) => {
+  const stripped = stripBattleRecordMetadata(game);
+  if (!stripped || typeof stripped !== 'object' || Array.isArray(stripped)) return stripped;
+  const { sound: _sound, ...rest } = stripped;
+  return rest;
+};
+
+/**
  * Compare a replayed war with the live one. Metadata is stripped first, because
  * record bookkeeping (counters, the collector) is not part of the war's state and
  * `battleId` is derived but still not a rule output.
  */
 export const replayDivergence = (liveGame, replayedGame) => {
-  const a = JSON.stringify(stripBattleRecordMetadata(liveGame));
-  const b = JSON.stringify(stripBattleRecordMetadata(replayedGame));
+  const a = JSON.stringify(normalizeForReplay(liveGame));
+  const b = JSON.stringify(normalizeForReplay(replayedGame));
   if (a === b) return null;
   // Point at the first differing field rather than dumping two large blobs, so a
   // divergence is diagnosable instead of merely reported.
@@ -219,35 +232,94 @@ const through = async (bytes, Ctor, format) => {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 };
 
+const baseReplayOptions = (game) => ({
+  reimagined: Boolean(game?.reimagined),
+  realtime: Boolean(game?.realtime),
+  ...(game?.precision ? { precision: true } : {}),
+  ...(game?.regional ? { regional: true } : {}),
+  ...(game?.volatileSpace ? { volatileSpace: true } : {}),
+  ...(typeof game?.scenario === 'string' ? { scenario: game.scenario } : {}),
+});
+
+/**
+ * Reconstructs the minimal `loadout` creation option that rebuilds `game.loadout`
+ * identically on the same seed and base options, or null when the war used the
+ * default loadout or carries state that cannot be rebuilt from a loadout spec
+ * alone (such as campaign veteran fleets or operations).
+ *
+ * AI alliances that were drawn by `drawAiFleet` preserve their draw-order keys,
+ * whereas explicitly passed fleets normalize in `LOADOUT.classOrder`. Probing the
+ * minimal Federation-only spec first reproduces UI-customized wars byte-identically
+ * with a smaller artifact, then falls back to explicit AI-fleet subsets when a war
+ * specified custom AI fleets.
+ */
+const replayLoadoutSpec = (game) => {
+  if (!game?.reimagined || !game.loadout || game.operation) return null;
+  if (Array.isArray(game.ships) && game.ships.some((ship) => ship?.campaignShipId)) return null;
+  const base = baseReplayOptions(game);
+  const expected = JSON.stringify(game.loadout);
+  const defaultProbe = createGame({ seed: game.seed, ...base });
+  if (JSON.stringify(defaultProbe.loadout ?? null) === expected) return null;
+
+  const { budgets, factions, xanadu, fleets } = game.loadout;
+  if (!budgets || !Array.isArray(factions) || !fleets) return null;
+  const matches = (candidate) => {
+    const probe = createGame({ seed: game.seed, ...base, loadout: candidate });
+    return JSON.stringify(probe.loadout ?? null) === expected;
+  };
+  const buildSpec = (explicitFactions) => {
+    const pickedFleets = {};
+    for (const faction of explicitFactions) {
+      if (fleets[faction]) pickedFleets[faction] = fleets[faction];
+    }
+    return {
+      budgets,
+      factions,
+      xanadu,
+      ...(Object.keys(pickedFleets).length ? { fleets: pickedFleets } : {}),
+    };
+  };
+
+  // Candidate 1: Federation fleet explicit, AI alliances seeded-drawn.
+  const minimal = buildSpec(['Federation']);
+  if (matches(minimal)) return minimal;
+
+  // Candidate 2: all alliances explicit (e.g., defaultLoadout() or custom AI specs).
+  const full = buildSpec(factions);
+  if (matches(full)) return full;
+
+  // Candidate 3: mixed — some AI alliances explicit, others seeded-drawn (<= 6 subsets).
+  const aiFactions = factions.filter((faction) => faction !== 'Federation');
+  const limit = 1 << aiFactions.length;
+  for (let mask = 1; mask < limit - 1; mask += 1) {
+    const picked = ['Federation'];
+    for (let bit = 0; bit < aiFactions.length; bit += 1) {
+      if (mask & (1 << bit)) picked.push(aiFactions[bit]);
+    }
+    const candidate = buildSpec(picked);
+    if (matches(candidate)) return candidate;
+  }
+  return null;
+};
+
 /**
  * The creation options a replay must carry, read back off the game.
  *
- * `regional` and `scenario` genuinely change the war — `regional` moves the starting
- * placement and `scenario` changes the objective (hunt-the-vendetta is the one that
- * reads `game.scanned`) — so both are carried. `sound` and `precision` are
- * deliberately absent: they are presentation.
+ * `regional`, `scenario`, `precision`, and custom single-war `loadout` genuinely
+ * change the war — `regional` moves the starting placement, `scenario` changes the
+ * objective, `precision` enables called phaser shots and the power dial, and custom
+ * `loadout` changes fleet budgets, alliances, Xanadu, and hull compositions — so
+ * all four travel. `sound` is presentation-only and omitted.
  *
- * **`loadout` is deliberately NOT carried, and that is a real limitation rather than
- * an oversight.** `game.loadout` holds the *normalized* spec, and `normalizeFleetSpec`
- * is not idempotent: feeding a normalized spec back through `createGame` produces a
- * different shape entirely (measured — `{budgets, fleets, factions, xanadu}` comes
- * back as `{battle-cruiser: 1, ...}`, because the normalizer reads it as a raw
- * per-class map). So a replay that passed `game.loadout` would silently rebuild a
- * DIFFERENT war from the same seed and the same commands — precisely the failure this
- * slice exists to prevent. The raw spec the player chose is not retained on game
- * state, so it cannot be recovered here.
- *
- * Wars flown with the default fleet therefore replay exactly, and
- * `replayLoadoutIsDefault` says so. A war with a custom loadout is reported as not
- * faithfully reproducible rather than being replayed into a confident wrong answer;
- * carrying the raw spec is recorded as the follow-up that would close it.
+ * Default-fleet wars omit `loadout` to keep shared URL fragments compact; campaign
+ * veteran wars and operations cannot be reconstructed from a bare loadout alone
+ * and omit it so `replayLoadoutFaithful` reports them honestly.
  */
-export const replayOptionsFromGame = (game) => ({
-  reimagined: Boolean(game?.reimagined),
-  realtime: Boolean(game?.realtime),
-  ...(game?.regional ? { regional: true } : {}),
-  ...(typeof game?.scenario === 'string' ? { scenario: game.scenario } : {}),
-});
+export const replayOptionsFromGame = (game) => {
+  const options = baseReplayOptions(game);
+  const loadout = replayLoadoutSpec(game);
+  return loadout ? { ...options, loadout } : options;
+};
 
 /**
  * Whether this war used the default fleet composition, and so can be rebuilt without
@@ -257,14 +329,20 @@ export const replayOptionsFromGame = (game) => ({
  */
 export const replayLoadoutIsDefault = (game) => {
   if (!game) return true;
-  const probe = createGame({
-    seed: game.seed,
-    reimagined: Boolean(game.reimagined),
-    realtime: Boolean(game.realtime),
-    regional: Boolean(game.regional),
-    ...(typeof game.scenario === 'string' ? { scenario: game.scenario } : {}),
-  });
+  const probe = createGame({ seed: game.seed, ...baseReplayOptions(game) });
   return JSON.stringify(probe.loadout ?? null) === JSON.stringify(game.loadout ?? null);
+};
+
+/**
+ * Whether a replay artifact built from `game` can faithfully reproduce its opening
+ * fleet: true for default-fleet wars and for custom single-war loadouts carried in
+ * `replayOptionsFromGame`, false for campaign veteran wars or operations whose
+ * opening roster cannot be rebuilt from `createGame` options alone.
+ */
+export const replayLoadoutFaithful = (game) => {
+  if (!game) return true;
+  if (replayLoadoutIsDefault(game)) return true;
+  return Boolean(replayLoadoutSpec(game));
 };
 
 /**
@@ -280,10 +358,10 @@ export const createReplayArtifact = ({ seed, options = {}, entries = [], battleI
   options,
   battleId,
   dropped,
-  // False when the war used a custom fleet composition, which cannot be carried (see
-  // replayOptionsFromGame). Recorded rather than guessed at, so a replay of such a
-  // war is reported as approximate instead of silently rebuilding a different fleet.
-  loadoutFaithful: Boolean(loadoutFaithful),
+  // Faithful whenever the default fleet applies OR the custom loadout travels in
+  // `options.loadout`. False only when neither holds (e.g., campaign veteran fleets
+  // or legacy artifacts recorded without a loadout).
+  loadoutFaithful: Boolean(loadoutFaithful || options?.loadout),
   engine: replayEngine(),
   // Only keys with real values: JSON.stringify drops `undefined`, so carrying empty
   // keys here would make the artifact compare unequal to its own round trip.

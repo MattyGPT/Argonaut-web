@@ -1,7 +1,7 @@
 {
   "version": 1,
   "sceneVersion": 2,
-  "browser": "Microsoft Edge via optional Playwright",
+  "browser": "executablePath /usr/bin/chromium 158.0.8127.88",
   "url": "http://localhost:8080",
   "scale": 1,
   "reducedMotion": "reduce",
@@ -31,8 +31,8 @@
       "insertion": "guide-first-orders",
       "width": 1366,
       "height": 900,
-      "bytes": 548635,
-      "sha256": "9a5c72ee4a763e07b2c974fb6d82820b1c44c51793be301a4fc5d777769c0cdb",
+      "bytes": 621962,
+      "sha256": "cd1d43861963305135f6dce42336128df09e3507fbe4a098d193cc345b78087a",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -92,9 +92,9 @@
       "expected": "Systems and commands",
       "insertion": "guide-commands",
       "width": 776,
-      "height": 1011,
-      "bytes": 137544,
-      "sha256": "a5d191b7712f37df4557020073768ff653df391be2ad7437543a214752365e35",
+      "height": 1063,
+      "bytes": 194423,
+      "sha256": "9791a178dc9c890358c433fa166a403ac5700ec63df2573bf4991c1ea393af69",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -155,8 +155,8 @@
       "insertion": "guide-start",
       "width": 772,
       "height": 1034,
-      "bytes": 82429,
-      "sha256": "b077ff2495d1e1b8952d9eabb451642a7fa9dc7aac5c62ca2f247de826514c64",
+      "bytes": 155642,
+      "sha256": "1202e3b28d4bb84e1a0cdb8cfa15a4245b714546697245d7085a0bde9fb23718",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -214,9 +214,9 @@
       "selector": ".map-panel",
       "insertion": "guide-map",
       "width": 776,
-      "height": 731,
-      "bytes": 305272,
-      "sha256": "11d38fd93314d388c65287c66e42bc9e8be7906fff84e72c0eb81da3729b6f19",
+      "height": 659,
+      "bytes": 255076,
+      "sha256": "31fea14e9781fad574154b71021c9102449523cddac9add2e905c7c88899e66e",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -274,9 +274,9 @@
       "selector": ".map-panel",
       "insertion": "guide-map",
       "width": 776,
-      "height": 731,
-      "bytes": 269904,
-      "sha256": "f57ce7beee8e537ce7f7f6d990c64c9d77ace721cf18ebcc133ecb40cfab2b57",
+      "height": 659,
+      "bytes": 224459,
+      "sha256": "2147e8a8ca8b691bd7b38c9497d043e61141d6d709170859994cb99e0510d4cc",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -336,9 +336,9 @@
       "expected": "Direct tow",
       "insertion": "guide-map",
       "width": 776,
-      "height": 731,
-      "bytes": 312826,
-      "sha256": "e74e3a3c449c568fc7dfb6f16e42a71be13404a2c5ae81c9a97cb32981a02b4d",
+      "height": 659,
+      "bytes": 269769,
+      "sha256": "6e7f1a2603ac944ffd84b29fc9c5b63a869741239c11932d5301b1293412a1ef",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -397,10 +397,10 @@
       "interaction": "friendly-menu",
       "expected": "Standing orders",
       "insertion": "guide-fleet",
-      "width": 257,
+      "width": 297,
       "height": 566,
-      "bytes": 60350,
-      "sha256": "3a27c8a224a703d054b6da0317f818214888e03ac2c491973e0238b367522dea",
+      "bytes": 110844,
+      "sha256": "497284ade5708631fca2a93c5ce6f0bbc6bb77dd2f1145a5691ef9ff82dd4014",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -460,9 +460,9 @@
       "expected": "phasers",
       "insertion": "guide-combat",
       "width": 774,
-      "height": 150,
-      "bytes": 10826,
-      "sha256": "bf657a8222625f54f53b0b878579e32678ffdef6a8d80e94a8798a44649c32be",
+      "height": 109,
+      "bytes": 18173,
+      "sha256": "b04912b9ea4db8353e24cbe383cf27b1e7baa7881bdbd0ffc67d567b31f006f9",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -534,9 +534,9 @@
       "expected": "Called system",
       "insertion": "guide-precision",
       "width": 420,
-      "height": 406,
-      "bytes": 15995,
-      "sha256": "71a1767aca450bfab4922e51ad00404f691252619b1dff67047d9c8c2c58b4fc",
+      "height": 518,
+      "bytes": 34863,
+      "sha256": "336c7b86855f046f5c30d4e1e7640abb68177e0023e65276070e1ca08fce71a6",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -595,9 +595,9 @@
       "expected": "Resume",
       "insertion": "guide-realtime",
       "width": 776,
-      "height": 735,
-      "bytes": 308974,
-      "sha256": "24889b2797fb47cebc2ba31fada28587b3d15725990d3e1fe5aabc7d985d1256",
+      "height": 703,
+      "bytes": 310396,
+      "sha256": "4fa2e6cf960f099c8fe2234891e40da4ae70bb25bc935e576cc43b96658fc2c1",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -674,9 +674,9 @@
       "expected": "Automatic conn",
       "insertion": "guide-realtime",
       "width": 776,
-      "height": 547,
-      "bytes": 117767,
-      "sha256": "04c0a3e698dc1ba8ce59493f0f96b4e898f694062e709e81d9f7b607cdf41b19",
+      "height": 625,
+      "bytes": 172229,
+      "sha256": "b67a3f391dff7ad57853916c73176ca066adfda37f2e72ea541a2d1c48514ed1",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
@@ -754,9 +754,9 @@
       "expected": "Reactor power",
       "insertion": "guide-reimagined",
       "width": 776,
-      "height": 681,
-      "bytes": 134786,
-      "sha256": "32b5da08c9f6ea498f7c3030c14b4edefe12c7fc2552e53b7a256d6b4a79d1d8",
+      "height": 808,
+      "bytes": 208717,
+      "sha256": "40ac86b510c4080c8fa8ec661b5330bc1d72513c9624f3bc20f651db6b021590",
       "facts": {
         "staged": [
           "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10.",
@@ -817,9 +817,9 @@
       "selector": ".sector-map-panel",
       "insertion": "guide-campaign",
       "width": 776,
-      "height": 527,
-      "bytes": 150936,
-      "sha256": "94f9dcaac32d8a4c4079d7840df8b1cb738cfe7c12a80e1630c8aae0ae9b2e32",
+      "height": 543,
+      "bytes": 240909,
+      "sha256": "c52bac1666d3400584a35b8333b510d8e49447f8a814bebd350cc309c1bdcaf0",
       "facts": {
         "staged": [],
         "commands": []
@@ -861,9 +861,9 @@
       "expected": "Newly carried prizes",
       "insertion": "guide-campaign",
       "width": 774,
-      "height": 507,
-      "bytes": 164852,
-      "sha256": "5e2a94ebfd190415a7d5a101161d5d6ee5273e877d8e0c02c70c994515cb44c3",
+      "height": 529,
+      "bytes": 186666,
+      "sha256": "dea6a18fe4be3bb6608459c27493b7657271881665a5c215ce1cddb12872bde4",
       "facts": {
         "staged": [
           "Fleet placed at an enemy node for a focused engagement; terrain removed; command hull at 100,100; vacant enemy Cruiser at 101,100 with zero crew and shields.",
@@ -1091,9 +1091,9 @@
       "expected": "service",
       "insertion": "guide-campaign",
       "width": 750,
-      "height": 178,
-      "bytes": 51251,
-      "sha256": "12294803a33e59887e97f5c84c00ace092ad88133ed33ab8a78e969f78e3285c",
+      "height": 191,
+      "bytes": 71712,
+      "sha256": "a8cac5cf465b097d5e659b7f9604b7526988c06f0df1350e2c7770df2efdc69f",
       "facts": {
         "staged": [
           "Fleet placed at an enemy node for a focused engagement; terrain removed; command hull at 100,100; vacant enemy Cruiser at 101,100 with zero crew and shields.",
@@ -1109,7 +1109,7 @@
           {
             "type": "buyDockyard",
             "offerId": "systems:vet-fed-carrier",
-            "cost": 12
+            "cost": 7
           }
         ],
         "capture": {
@@ -1326,10 +1326,10 @@
       "interaction": "dockyard",
       "expected": "Overhaul",
       "insertion": "guide-campaign",
-      "width": 774,
-      "height": 1302,
-      "bytes": 295590,
-      "sha256": "712e3d233f3c4b49ececd42f45f268b50753a6765cea7038531fd762a2063be1",
+      "width": 754,
+      "height": 2303,
+      "bytes": 294414,
+      "sha256": "4eeb385d3abc53963a0bf4507e5eea6e7557bfd583e9b605d784f3e90d891643",
       "facts": {
         "staged": [
           "Fleet placed at an enemy node for a focused engagement; terrain removed; command hull at 100,100; vacant enemy Cruiser at 101,100 with zero crew and shields.",
@@ -1561,9 +1561,9 @@
       "expected": "Tow into position",
       "insertion": "guide-practice",
       "width": 775,
-      "height": 1035,
-      "bytes": 334537,
-      "sha256": "cb64055f2beb8619b0beaf3827cef000f5de99e44f1fce72b543c42224ae6bf8",
+      "height": 991,
+      "bytes": 345550,
+      "sha256": "70d77afc712576e6247f5865fd7f7d0bf15b7a21e757fc19999ba3b4cafb6126",
       "facts": {
         "staged": [
           "Uses the production tow-position fixture; all setup changes are disclosed in its briefing. No practice commands issued."
@@ -1608,128 +1608,6 @@
       }
     },
     {
-      "file": "classic.png",
-      "caption": "Phosphor theme and glyph art change the presentation while this scene keeps Reimagined rules.",
-      "fixture": "tactical",
-      "seed": "guide-v2-map",
-      "options": {
-        "reimagined": true,
-        "precision": true,
-        "realtime": false,
-        "regional": false,
-        "sound": false,
-        "scenario": "annihilation"
-      },
-      "theme": "classic",
-      "art": "letters",
-      "pause": "turn-based",
-      "viewport": {
-        "width": 820,
-        "height": 1100
-      },
-      "scale": 1,
-      "selector": ".map-panel",
-      "insertion": "guide-comfort",
-      "width": 776,
-      "height": 731,
-      "bytes": 92891,
-      "sha256": "d68c6a5865a0d7a89a39ab2f7ff235f28fc0f5163d01199fb915372f57a2615d",
-      "facts": {
-        "staged": [
-          "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
-        ],
-        "commands": [],
-        "hulls": [
-          "fed-flagship",
-          "fed-cruiser-1",
-          "axis-flagship",
-          "axis-cruiser-1",
-          "bloc-flagship",
-          "cabal-flagship",
-          "xanadu"
-        ]
-      },
-      "observed": {
-        "seed": "guide-v2-map",
-        "phase": "player",
-        "paused": false,
-        "playback": false,
-        "theme": "classic",
-        "art": "letters",
-        "campaign": false,
-        "options": {
-          "reimagined": true,
-          "precision": true,
-          "realtime": false,
-          "regional": false,
-          "sound": false,
-          "scenario": "annihilation"
-        }
-      }
-    },
-    {
-      "file": "report.png",
-      "caption": "Roll call reports the actual hull roster and ship conditions.",
-      "fixture": "tactical",
-      "seed": "guide-v2-map",
-      "options": {
-        "reimagined": true,
-        "precision": true,
-        "realtime": false,
-        "regional": false,
-        "sound": false,
-        "scenario": "annihilation"
-      },
-      "theme": "modern",
-      "art": "sprites",
-      "pause": "turn-based",
-      "viewport": {
-        "width": 820,
-        "height": 1100
-      },
-      "scale": 1,
-      "selector": "#report",
-      "interaction": "report",
-      "expected": "Roll call",
-      "insertion": "guide-commands",
-      "width": 776,
-      "height": 190,
-      "bytes": 77727,
-      "sha256": "0b81d400eef5991155a0762b10b95f3a698fa1608a67a1408cc34e83267e1096",
-      "facts": {
-        "staged": [
-          "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
-        ],
-        "commands": [],
-        "hulls": [
-          "fed-flagship",
-          "fed-cruiser-1",
-          "axis-flagship",
-          "axis-cruiser-1",
-          "bloc-flagship",
-          "cabal-flagship",
-          "xanadu"
-        ]
-      },
-      "observed": {
-        "seed": "guide-v2-map",
-        "phase": "player",
-        "paused": false,
-        "playback": false,
-        "theme": "modern",
-        "art": "sprites",
-        "campaign": false,
-        "options": {
-          "reimagined": true,
-          "precision": true,
-          "realtime": false,
-          "regional": false,
-          "sound": false,
-          "scenario": "annihilation"
-        }
-      }
-    },
-    {
       "file": "practice-complete.png",
       "caption": "Two real directed tractor commands bring Mercy into the marked zone. The completed exercise offers retry, the next exercise, or return to the previous game.",
       "fixture": "practice-complete",
@@ -1754,9 +1632,9 @@
       "expected": "exercise is complete",
       "insertion": "guide-practice",
       "width": 776,
-      "height": 150,
-      "bytes": 42036,
-      "sha256": "9b4250ab4e76f86f1d90fef5b24f4dc511d9827fd85cb95862fddc658f9ea1d3",
+      "height": 148,
+      "bytes": 27814,
+      "sha256": "1f223975ad08e67fe6f04f4e3961f87ec4fded1af5ddd2610b621cada583c608",
       "facts": {
         "staged": [
           "Uses the production tow-position fixture; all setup changes are disclosed in its briefing. Completion comes from the real commands and controller checks recorded here."
@@ -1816,6 +1694,128 @@
           "relayBoundaries": 0,
           "lastBoundary": 1
         },
+        "campaign": false,
+        "options": {
+          "reimagined": true,
+          "precision": true,
+          "realtime": false,
+          "regional": false,
+          "sound": false,
+          "scenario": "annihilation"
+        }
+      }
+    },
+    {
+      "file": "classic.png",
+      "caption": "Phosphor theme and glyph art change the presentation while this scene keeps Reimagined rules.",
+      "fixture": "tactical",
+      "seed": "guide-v2-map",
+      "options": {
+        "reimagined": true,
+        "precision": true,
+        "realtime": false,
+        "regional": false,
+        "sound": false,
+        "scenario": "annihilation"
+      },
+      "theme": "classic",
+      "art": "letters",
+      "pause": "turn-based",
+      "viewport": {
+        "width": 820,
+        "height": 1100
+      },
+      "scale": 1,
+      "selector": ".map-panel",
+      "insertion": "guide-comfort",
+      "width": 776,
+      "height": 659,
+      "bytes": 80394,
+      "sha256": "e02ee0343ffee1aa34ba7d7b7d396dfe2fc26062f816fbae571560022e312d5e",
+      "facts": {
+        "staged": [
+          "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
+        ],
+        "commands": [],
+        "hulls": [
+          "fed-flagship",
+          "fed-cruiser-1",
+          "axis-flagship",
+          "axis-cruiser-1",
+          "bloc-flagship",
+          "cabal-flagship",
+          "xanadu"
+        ]
+      },
+      "observed": {
+        "seed": "guide-v2-map",
+        "phase": "player",
+        "paused": false,
+        "playback": false,
+        "theme": "classic",
+        "art": "letters",
+        "campaign": false,
+        "options": {
+          "reimagined": true,
+          "precision": true,
+          "realtime": false,
+          "regional": false,
+          "sound": false,
+          "scenario": "annihilation"
+        }
+      }
+    },
+    {
+      "file": "report.png",
+      "caption": "Roll call reports the actual hull roster and ship conditions.",
+      "fixture": "tactical",
+      "seed": "guide-v2-map",
+      "options": {
+        "reimagined": true,
+        "precision": true,
+        "realtime": false,
+        "regional": false,
+        "sound": false,
+        "scenario": "annihilation"
+      },
+      "theme": "modern",
+      "art": "sprites",
+      "pause": "turn-based",
+      "viewport": {
+        "width": 820,
+        "height": 1100
+      },
+      "scale": 1,
+      "selector": "#report",
+      "interaction": "report",
+      "expected": "Roll call",
+      "insertion": "guide-commands",
+      "width": 776,
+      "height": 319,
+      "bytes": 158253,
+      "sha256": "a97c0397ff4a178ac2da68dbfc1291c9731f01fe5b8d46ff1a141c3ed848899c",
+      "facts": {
+        "staged": [
+          "Default loadout reduced to command hulls, one Federation and one Axis Cruiser, and Xanadu. Positions: {\"fed-flagship\":[100,100],\"fed-cruiser-1\":[105,120],\"axis-flagship\":[120,100],\"axis-cruiser-1\":[122,125],\"bloc-flagship\":[75,105],\"cabal-flagship\":[100,75],\"xanadu\":[130,80]}; facings Federation 0°, others 180°; Federation Cruiser holds; vendetta cleared; one relay at 75,130 radius 10."
+        ],
+        "commands": [],
+        "hulls": [
+          "fed-flagship",
+          "fed-cruiser-1",
+          "axis-flagship",
+          "axis-cruiser-1",
+          "bloc-flagship",
+          "cabal-flagship",
+          "xanadu"
+        ]
+      },
+      "observed": {
+        "seed": "guide-v2-map",
+        "phase": "player",
+        "paused": false,
+        "playback": false,
+        "theme": "modern",
+        "art": "sprites",
         "campaign": false,
         "options": {
           "reimagined": true,

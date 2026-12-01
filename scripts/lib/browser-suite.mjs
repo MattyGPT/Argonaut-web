@@ -50,8 +50,18 @@ const LAUNCHER_IMPORT = "from './lib/browser.mjs'";
  * recording the failure and the reason it is not being fixed now.
  */
 export const QUARANTINE = Object.freeze({
-  'check-battle-journal': 'Structural race with the app render loop: the fixture calls renderGame with a private game, which unhides #terrain-toggle, which resizes #map, which fires the ResizeObserver at app.js:1776 and re-renders the app\'s own game over it. Confirmed — the fixture yields 12 #command-log entries, then 0 within 100ms. Needs re-architecting to drive the app\'s own journal the way check-journal-lifecycle does. The single-task render-and-measure fix that un-quarantined check-target-readiness is necessary here but not sufficient, because this check also clicks and scrolls between renders',
-  'check-combat-feedback': 'Hardcodes a square camera window ({minX, minY, size}) that predates the isotropic projection, so the beam is compared against the wrong geometry. Deriving it through cameraWindow(..., aspect) as renderGame does is necessary but NOT sufficient — it still fails, so a second stale geometry assumption remains to be found',
+  // All five 2026-11-11 quarantined checks have left quarantine and are enforced:
+  //
+  // 'check-combat-feedback' left the quarantine after updating its beam/arc geometry
+  // assertions to match the isotropic cameraWindow(..., aspect) projection and
+  // single-rAF FX renderer.
+  //
+  // 'check-battle-journal' left the quarantine after being re-architected to drive
+  // the app's own game and journal state via route-injected harness (matching
+  // check-journal-lifecycle) so ResizeObserver redraws the fixture itself rather
+  // than clobbering it with an empty default Classic war, and matching
+  // check-combat-console's documented Reimagined desktop min-height scrollBudget.
+  //
   // 'check-faction-identity' left the quarantine on 2026-11-12. Both of its open
   // causes are settled and fixed: the selected-threat outline assertion recorded a
   // CSS source-order accident as a contract (it is now split by contact density, and

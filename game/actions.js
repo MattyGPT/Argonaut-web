@@ -10,10 +10,14 @@ import {
   CRIPPLE,
   DEFAULT_CREW_TRANSFER,
   DRONE,
+  DRONE_MODES,
+  FLEET_SIGNALS,
+  FLEET_SIGNAL_IDS,
   GRID_SIZE,
   HYPERSPACE_BURN_CHANCE,
   HYPERSPACE_MIN_SHIELD_LOSS,
   HYPERSPACE_SHIELD_LOSS,
+  MANEUVER,
   ORDER_TYPES,
   OVERKILL_DESTROY_MARGIN,
   POWER_SINKS,
@@ -23,6 +27,7 @@ import {
   REFITS,
   REFIT_OVER_TEMPLATE,
   REIMAGINED_WEAPON_DAMAGE_SCALE,
+  SCENARIOS,
   SHIELD_PER_ENGINE,
   SHRAPNEL_DAMAGE,
   SHRAPNEL_EXTRA_RANGE,
@@ -38,12 +43,14 @@ import {
 import { createRng } from './rng.js';
 import { noteFieldCollision, withFieldAction } from './field-diagnostics.js';
 import { simTimeOf } from './realtime.js';
+import { computePrizeScores, flightRecorderReady } from './scenarios.js';
 import { activeTowCause, battleActionOf, creditTowCollision, emitBattleRecord, recordAceCrossing, shipConsequences, snapshotShip, withBattleAction, withBattleCause } from './battle-records.js';
 import {
   alertLevel,
   applyHeading,
   arcFocusOf,
   arcsOf,
+  autoDistributeFleetSurplus,
   blastRadius,
   captainOf,
   clampPowerAllocation,
@@ -52,8 +59,11 @@ import {
   describeOrder,
   describePower,
   distance,
+  distributePowerSurplus,
   dockedAt,
   dronesOf,
+  effectiveDetectionRange,
+  factionTrait,
   movementCapacity,
   maintainedTowPair,
   facePoint,
@@ -61,7 +71,9 @@ import {
   getLivingShips,
   getShip,
   grownArcs,
+  hasArcs,
   hasLaunchedDrones,
+  heldRelaysOf,
   inRadioContact,
   insideFeature,
   ionStormZone,
@@ -70,6 +82,7 @@ import {
   isDrone,
   isImmovable,
   isNeutral,
+  isSensorPingActive,
   isSpectator,
   isTractorHeld,
   nebulaHides,
@@ -78,19 +91,25 @@ import {
   powerAllocation,
   powerEffect,
   radioReaches,
+  radioStormFactor,
   reactorOutput,
+  relayRadioCovers,
   scarShip,
   segmentCrossesFeature,
   sensorRange,
   shieldCapacity,
+  shortestAngleDelta,
   spawnDrone,
   stanceOf,
   struckArc,
   strongestFederation,
   systemUnits,
   templateSystems,
+  turnBudgetRemaining,
+  turnRateOf,
   vendettaGrudge,
   volleyMissChance,
+  weaponRange,
 } from './state.js';
 
 const unitName = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -214,12 +233,16 @@ const consequenceMilestones = (game, actor, target, consequences, cause, details
   return next;
 };
 
-const resolvedWeapon = (game, actor, target, weapon, outcome, details = {}) => consequenceMilestones(emitBattleRecord(game, {
-  kind: 'weapon-resolution', actor, target,
-  payload: { weapon, result: outcome, ...details },
-}), actor, target, details.consequences, weapon);
+const resolvedWeapon = (game, actor, target, weapon, outcome, details = {}) => {
+  if (!game.battleRecordState) return game;
+  return consequenceMilestones(emitBattleRecord(game, {
+    kind: 'weapon-resolution', actor, target,
+    payload: { weapon, result: outcome, ...details },
+  }), actor, target, details.consequences, weapon);
+};
 
 const resolvedDamage = (game, actor, before, after, cause, details = {}) => {
+  if (!game.battleRecordState) return game;
   const consequences = shipConsequences(before, after);
   const context = battleActionOf(game);
   const creditedActor = context?.ordnanceId ? context.actor : actor;
@@ -234,24 +257,40 @@ const resolvedDamage = (game, actor, before, after, cause, details = {}) => {
 // same whitelist instead of keeping a second copy of it that could drift.
 export const commandRequest = (action) => {
   const request = {};
-  for (const key of ['targetId', 'shipId', 'dx', 'dy', 'x', 'y', 'towardId', 'towardX', 'towardY', 'power', 'focus', 'amount', 'transferCommand', 'kind', 'sink', 'delta', 'stance', 'degrees', 'deltaDegrees', 'arc']) {
+  for (const key of ['targetId', 'shipId', 'dx', 'dy', 'x', 'y', 'towardId', 'towardX', 'towardY', 'power', 'focus', 'amount', 'transferCommand', 'kind', 'sink', 'delta', 'stance', 'degrees', 'deltaDegrees', 'arc', 'signal', 'mode', 'relayId', 'slingshot', 'autoSurplus', 'fleet']) {
     const value = action[key];
     if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) || value === null) request[key] = value;
   }
-  if (typeof action.order?.type === 'string') request.order = { type: action.order.type };
+  if (typeof action.order?.type === 'string') {
+    const order = { type: action.order.type };
+    if (typeof action.order.relayId === 'string') order.relayId = action.order.relayId;
+    if (typeof action.order.x === 'number' && Number.isFinite(action.order.x)) order.x = action.order.x;
+    if (typeof action.order.y === 'number' && Number.isFinite(action.order.y)) order.y = action.order.y;
+    request.order = order;
+  }
   if (action.allocation && typeof action.allocation === 'object') request.allocation = Object.fromEntries(
     POWER_SINKS.filter((sink) => Number.isFinite(action.allocation[sink])).map((sink) => [sink, action.allocation[sink]]),
   );
+  if (action.queued && typeof action.queued === 'object' && typeof action.queued.type === 'string') {
+    const inner = { type: action.queued.type };
+    for (const key of ['targetId', 'shipId', 'dx', 'dy', 'x', 'y', 'towardId', 'towardX', 'towardY', 'power', 'focus', 'amount', 'kind', 'sink', 'delta', 'stance', 'degrees', 'deltaDegrees', 'arc', 'signal', 'mode', 'relayId']) {
+      const val = action.queued[key];
+      if (typeof val === 'string' || (typeof val === 'number' && Number.isFinite(val))) inner[key] = val;
+    }
+    request.queued = inner;
+  }
   return request;
 };
 
 const targetFor = (game, action, actor) => {
   if (!action.targetId) return { reasonCode: 'target-required', error: 'A target is required.', requiresTarget: true };
   const target = getShip(game, action.targetId);
-  if (!target || target.status === 'destroyed') return { reasonCode: 'target-unavailable', error: 'That target is no longer available.' };
+  const recorderWreck = Boolean(target && action.type === 'scan' && target.status === 'destroyed'
+    && target.id === game.objectiveShipId && flightRecorderReady(game));
+  if (!target || (target.status === 'destroyed' && !recorderWreck)) return { reasonCode: 'target-unavailable', error: 'That target is no longer available.' };
   if (target.id === actor.id) return { reasonCode: 'self-target', error: 'A ship cannot target itself.' };
   if (isOperation(game) && target.faction !== actor.faction && !operationVisible(game, actor, target)) return { reasonCode: 'target-hidden', error: 'That contact is outside local sensor visibility.' };
-  return { target };
+  return { target, recorderWreck };
 };
 
 const hostileTarget = (game, action, actor) => {
@@ -267,7 +306,7 @@ const ACTION_SYSTEM = { phasers: 'phasers', photons: 'photons', spread: 'spread'
 const unavailable = (reasonCode, error, extra = {}) => ({ reasonCode, error, ...extra });
 const actionRange = (game, actor, type) => type === 'scan' || type === 'transport'
   ? sensorRange(game, actor, ACTION_SYSTEM[type])
-  : type === 'tow-start' ? RANGES.tractor : RANGES[type] ?? null;
+  : weaponRange(game, actor, type);
 
 /** Pure own-ship checks, in the same order as command execution. */
 const actionHardware = (game, action, actor) => {
@@ -278,6 +317,9 @@ const actionHardware = (game, action, actor) => {
     const noun = { phasers: 'weapons', photons: 'weapons', spread: 'torpedo tubes', ion: 'ion emitter' }[action.type];
     return unavailable('ion-storm', `${actor.name}'s ${noun} ${action.type === 'ion' ? 'is' : 'are'} offline in the ion storm.`);
   }
+  if (game.reimagined && ['phasers', 'photons', 'spread', 'ion'].includes(action.type) && stanceOf(game, actor) === 'silent') {
+    return unavailable('silent-running', `${actor.name} cannot fire weapons while running silent. Switch stance first.`);
+  }
   return {};
 };
 
@@ -285,6 +327,35 @@ const ownActionEligibility = (game, action, actor) => {
   if (['tow-start', 'tow-release'].includes(action.type) && !game.reimagined) return unavailable('mode-unavailable', 'Maintained towing is only available in Reimagined.');
   if (action.type === 'tow-release' && (!game.maintainedTow || game.maintainedTow.tugId !== actor.id)) return unavailable('no-tow', 'No maintained tow is attached to your command ship.');
   if (maintainedTowPair(game) && ['tractor', 'hyperspace', 'disengage', 'autopilot'].includes(action.type)) return unavailable('tow-attached', 'Release the maintained tow before using that command.');
+  if (action.type === 'sensor-ping') {
+    if (!game.reimagined) return unavailable('mode-unavailable', 'Active sensor ping is only available in a Reimagined war.');
+    const pinger = action.shipId ? getShip(game, action.shipId) : actor;
+    if (!pinger || !isActive(pinger) || pinger.faction !== actor.faction) return unavailable('actor-unavailable', 'No active Federation ship selected for sensor ping.');
+    if (pinger.id !== actor.id && !inRadioContact(game, actor, pinger)) return unavailable('no-radio', `${pinger.name} is out of radio contact for a sensor ping.`);
+    if (systemUnits(pinger, 'scanner') <= 0) return unavailable('hardware-unavailable', 'Scanner are disabled.');
+    if (powerEffect(game, pinger, 'sensors') <= 0) return unavailable('hardware-unavailable', `${pinger.name} has no sensor power to emit a ping.`);
+    if (ionStormZone(game, pinger) === 'core') return unavailable('ion-storm', `${pinger.name}'s sensors are jammed inside the ion storm core.`);
+    if (isSensorPingActive(game, pinger)) return unavailable('already-pinged', `${pinger.name} is already broadcasting an active sensor ping this stardate.`);
+    return {};
+  }
+  if (action.type === 'fleet-signal') {
+    if (!game.reimagined) return unavailable('mode-unavailable', 'Fleet signals are only available in a Reimagined war.');
+    if (systemUnits(actor, 'radio') <= 0) return unavailable('hardware-unavailable', 'Radio are disabled.');
+    if (ionStormZone(game, actor) === 'core') return unavailable('ion-storm', `${actor.name}'s radio is offline in the ion storm.`);
+    if (!FLEET_SIGNAL_IDS.includes(action.signal)) return unavailable('invalid-signal', `Unknown fleet signal: ${action.signal}.`);
+    return {};
+  }
+  if (action.type === 'drone-mode') {
+    if (!game.reimagined) return unavailable('mode-unavailable', 'Drone wing commands are only available in a Reimagined war.');
+    if (!DRONE_MODES.includes(action.mode)) return unavailable('invalid-drone-mode', `Unknown drone mode: ${action.mode}.`);
+    const subject = action.shipId ? getShip(game, action.shipId) : actor;
+    const carrier = subject?.droneOf ? getShip(game, subject.droneOf) : subject;
+    if (!carrier || !isActive(carrier) || carrier.faction !== actor.faction || carrier.className !== 'Carrier') {
+      return unavailable('hardware-unavailable', 'An active friendly carrier is required to re-task a drone wing.');
+    }
+    if (dronesOf(game, carrier.id).length === 0) return unavailable('no-drones', `${carrier.name} has no live drones deployed.`);
+    return {};
+  }
   const hardware = actionHardware(game, action, actor);
   if (hardware.error) return hardware;
   if (action.type === 'radio' && ionStormZone(game, actor) === 'core') return unavailable('ion-storm', `${actor.name}'s radio is offline in the ion storm.`);
@@ -321,7 +392,7 @@ const targetEligibility = (game, action, actor) => {
   if (found.error) return found;
   const target = found.target;
   if (type === 'tow-start') {
-    const error = maintainedTowStartReason(game, actor, target);
+    const error = maintainedTowStartReason(game, actor, target, { slingshot: Boolean(action.slingshot) });
     return error ? unavailable('tow-unavailable', error) : found;
   }
   if (type === 'tractor') {
@@ -333,7 +404,12 @@ const targetEligibility = (game, action, actor) => {
     if (target.faction === actor.faction && !rescueTow) return unavailable('wrong-allegiance', 'Weapons cannot fire on a friendly target.');
     if (!isActive(target)) return unavailable('wrong-status', 'That target is not an active enemy ship.');
   }
-  if (distance(actor, target) > actionRange(game, actor, type)) {
+  const effectiveRange = type === 'scan'
+    ? (found.recorderWreck
+      ? Math.min(effectiveDetectionRange(game, actor, 'scanner', target), SCENARIOS['hunt-the-vendetta'].recorderRange ?? 15)
+      : effectiveDetectionRange(game, actor, 'scanner', target))
+    : actionRange(game, actor, type);
+  if (distance(actor, target) > effectiveRange) {
     const message = {
       phasers: `${target.name} is out of range for phasers.`, photons: `${target.name} is out of range for photons.`,
       spread: `${target.name} is out of range for the spread torpedoes.`, ion: `${target.name} is out of range for the ion emitter.`,
@@ -356,9 +432,9 @@ const targetEligibility = (game, action, actor) => {
 
 const commandEligibility = (game, action) => {
   // The real-time cycle precedes other checks in the existing command path.
-  if (game?.realtime && REALTIME_COOLDOWN.has(action.type)) {
-    const ready = game.readyAt?.[game.playerShipId] ?? 0;
-    if (ready > simTimeOf(game)) return unavailable('cooldown', `${getShip(game, game.playerShipId)?.name ?? 'Your ship'} is still cycling — ready again at stardate ${Math.floor(ready) + 1}.`);
+  const cd = realtimeCooldownFor(game, action.type);
+  if (cd.cycles && cd.readyAt > simTimeOf(game)) {
+    return unavailable('cooldown', `${getShip(game, game.playerShipId)?.name ?? 'Your ship'} is still cycling — ready again at stardate ${Math.floor(cd.readyAt) + 1}.`);
   }
   if (!game || !action.type) return unavailable('command-required', 'Choose a command.');
   if (isOperation(game) && action.type === 'resign') return unavailable('operation-withdrawal', 'Use End operation to withdraw and account for ships left behind.');
@@ -381,14 +457,24 @@ export const actionAvailability = (game, action = {}, { targetKnown = true } = {
   const actor = game ? getShip(game, game.playerShipId) : null;
   const target = game && targetKnown && action.targetId ? getShip(game, action.targetId) : null;
   const now = game ? simTimeOf(game) : 0;
-  const cycles = Boolean(game?.realtime && REALTIME_COOLDOWN.has(action.type));
-  const readyAt = cycles ? game.readyAt?.[game.playerShipId] ?? 0 : now;
+  const cd = realtimeCooldownFor(game, action.type);
+  const readyAt = cd.cycles ? cd.readyAt : now;
   const facts = {
     range: actor && TARGET_ACTIONS.has(action.type) ? actionRange(game, actor, action.type) : null,
     distance: actor && target && target.status !== 'destroyed' ? distance(actor, target) : null,
     readiness: { ready: readyAt <= now, readyAt, simTime: now, remaining: Math.max(0, readyAt - now) },
   };
   let check = commandEligibility(game, action);
+  if (!check.error && (action.type === 'queue-action' || action.type === 'clear-queue')) {
+    if (!game?.realtime) check = unavailable('mode-unavailable', 'Follow-up order queueing is only available in a real-time war.');
+    else if (action.type === 'queue-action') {
+      const qCheck = validateQueuedAction(game, action.queued, actor);
+      if (qCheck.error) check = qCheck;
+    } else if (!game.queuedAction) {
+      check = unavailable('no-queue', 'No follow-up action is currently queued.');
+    }
+    return { available: !check.error, reasonCode: check.reasonCode ?? 'available', reason: check.error ?? '', requiresTarget: Boolean(check.requiresTarget), facts };
+  }
   // Slice 3: the maneuver and volley slots gate availability too, so the
   // console, the operations sim, and the execution refusal share one truth.
   if (!check.error && game?.reimagined && !game.realtime && game.phase === 'player') {
@@ -424,7 +510,12 @@ export const actionAvailability = (game, action = {}, { targetKnown = true } = {
 export const sensorSweep = (game, targetId) => {
   if (!game || !targetId || game.scanned?.[targetId]) return game;
   if (!actionAvailability(game, { type: 'scan', targetId }).available) return game;
-  return { ...game, scanned: { ...(game.scanned ?? {}), [targetId]: true } };
+  const recovered = targetId === game.objectiveShipId && flightRecorderReady(game);
+  return {
+    ...game,
+    scanned: { ...(game.scanned ?? {}), [targetId]: true },
+    ...(recovered ? { flightRecorderRecovered: true } : {}),
+  };
 };
 
 /**
@@ -438,7 +529,7 @@ export const sensorContact = (game, targetId) => {
   const target = getShip(game, targetId);
   if (!actor || !target || !isActive(actor) || isSpectator(game)) return null;
   if (systemUnits(actor, 'scanner') <= 0) return null;
-  const range = sensorRange(game, actor, 'scanner');
+  const range = effectiveDetectionRange(game, actor, 'scanner', target);
   if (!(range > 0)) return null;
   const reach = distance(actor, target);
   if (reach > range || nebulaHides(game, actor, target)) return null;
@@ -708,7 +799,7 @@ export const defaultTargetFor = (game, actionType) => {
   }
   const enemies = targets.filter((ship) => isActive(ship) && ship.faction !== actor.faction);
   const sorted = [...(enemies.length ? enemies : targets)].sort(byDistance);
-  const range = { phasers: RANGES.phasers, photons: RANGES.photons, tractor: RANGES.tractor, ion: RANGES.ion, spread: RANGES.spread }[actionType];
+  const range = weaponRange(game, actor, actionType);
   if (range) return sorted.find((ship) => distance(actor, ship) <= range)?.id ?? sorted[0].id;
   return sorted[0].id;
 };
@@ -726,34 +817,44 @@ export const shipCommands = (game, targetId) => {
   if (!isActive(actor) || !target || target.status === 'destroyed' || target.id === actor.id) return [];
   const reach = distance(actor, target);
   const hostile = target.faction !== actor.faction;
-  // An ion storm's core kills the guns for the stardate (15d), so a jammed command
-  // ship is never offered a volley it cannot fire — the menu only offers commands
-  // that can land.
-  const jammed = ionStormZone(game, actor) === 'core';
+  // An ion storm's core kills the guns for the stardate (15d), and silent running
+  // holds weapon fire (Stream 4), so a jammed or silent command ship is never
+  // offered a volley it cannot fire.
+  const jammed = ionStormZone(game, actor) === 'core' || (game.reimagined && stanceOf(game, actor) === 'silent');
+  const phaserRange = weaponRange(game, actor, 'phasers');
+  const tractorRange = weaponRange(game, actor, 'tractor');
   const commands = [];
   const offer = (type, label, available, range) => {
     if (available && reach <= range) commands.push({ type, label });
   };
   if (hostile && isActive(target)) {
-    offer('phasers', 'Fire phasers', !jammed && systemUnits(actor, 'phasers') > 0, RANGES.phasers);
+    offer('phasers', 'Fire phasers', !jammed && systemUnits(actor, 'phasers') > 0, phaserRange);
     offer('photons', 'Fire photons', !jammed && systemUnits(actor, 'photons') > 0, RANGES.photons);
     // Spread torpedoes (round 22c): only a hull with the tubes is offered the salvo.
     offer('spread', 'Fire spread', !jammed && systemUnits(actor, 'spread') > 0, RANGES.spread);
     // Ion/EMP (round 22a): only a hull that carries the emitter is offered it, so
     // this is Reimagined-gated by construction (no classic hull has ion units).
     offer('ion', 'Fire ion', !jammed && systemUnits(actor, 'ion') > 0, RANGES.ion);
-    offer('tractor', 'Tractor beam', systemUnits(actor, 'tractor') > 0 && !isImmovable(target), RANGES.tractor);
+    offer('tractor', 'Tractor beam', systemUnits(actor, 'tractor') > 0 && !isImmovable(target), tractorRange);
     // A directed tow is a Reimagined option: aim the pull at a point or a hull to
     // slam the target into, rather than reeling it straight toward you.
     if (game.reimagined) {
-      offer('tractor-direct', 'Direct tow…', systemUnits(actor, 'tractor') > 0 && !isImmovable(target), RANGES.tractor);
+      offer('tractor-direct', 'Direct tow…', systemUnits(actor, 'tractor') > 0 && !isImmovable(target), tractorRange);
     }
   }
-  offer('scan', 'Scan', systemUnits(actor, 'scanner') > 0, sensorRange(game, actor, 'scanner'));
+  offer('scan', 'Scan', systemUnits(actor, 'scanner') > 0, effectiveDetectionRange(game, actor, 'scanner', target));
   // A drone has no crew berths and never will (round 20), so the transfer that
   // could not land is never offered.
   if (!hostile && isActive(target) && !isDrone(target)) {
     offer('transport', 'Transport crew', systemUnits(actor, 'transporter') > 0, sensorRange(game, actor, 'transporter'));
+    if (game.reimagined && !isImmovable(target)) {
+      const pair = maintainedTowPair(game);
+      if (pair?.target.id === target.id) {
+        commands.push({ type: 'tow-release', label: 'Release tow' });
+      } else if (!maintainedTowStartReason(game, actor, target)) {
+        commands.push({ type: 'tow-start', label: 'Maintain tow' });
+      }
+    }
   }
   if (target.status === 'vacant') {
     offer('transport', 'Board ship', systemUnits(actor, 'transporter') > 0, sensorRange(game, actor, 'transporter'));
@@ -771,9 +872,8 @@ const computerReport = (game, actor) => {
   // the manual says give information your enemies do not have; this one is not.
   // The mapper does not out-see the nebula rule either (15b): a hull hidden in one
   // is absent from the counts and the nearest-contact lines, exactly as on the map.
-  const mapperRange = sensorRange(game, actor, 'mapper');
   const mapped = game.ships.filter((ship) => isActive(ship)
-    && (ship.id === actor.id || (distance(actor, ship) <= mapperRange && !nebulaHides(game, actor, ship))));
+    && (ship.id === actor.id || (distance(actor, ship) <= effectiveDetectionRange(game, actor, 'mapper', ship) && !nebulaHides(game, actor, ship))));
   const allies = mapped.filter((ship) => ship.id !== actor.id && ship.faction === actor.faction);
   // A neutral merchant shows in the mapper counts but is no one's "enemy" (round 24).
   const enemies = mapped.filter((ship) => ship.faction !== actor.faction && !isNeutral(ship));
@@ -837,9 +937,8 @@ const scanReport = (game, target) => ({
 });
 
 const mapReport = (game, actor) => {
-  const range = sensorRange(game, actor, 'mapper');
   const visible = getLivingShips(game)
-    .filter((ship) => distance(actor, ship) <= range && !nebulaHides(game, actor, ship))
+    .filter((ship) => ship.id === actor.id || (distance(actor, ship) <= effectiveDetectionRange(game, actor, 'mapper', ship) && !nebulaHides(game, actor, ship)))
     .sort((left, right) => distance(actor, left) - distance(actor, right));
   return {
     title: 'Local tactical map',
@@ -854,11 +953,13 @@ const mapReport = (game, actor) => {
 const radioReport = (game, actor) => {
   // Radio degrades with the terrain between the hulls (15b + 15d): a contact in a
   // nebula only answers within the reveal range, one in a storm's core never
-  // answers, and one in the ring hears at half reach. `radioReaches` is the same
-  // test order delivery uses, so the traffic list and the orders never disagree.
+  // answers, and one in the ring hears at half reach. In Reimagined, held relay
+  // nodes extend instant radio coverage across their relay radius as well.
+  const senderLive = sensorRange(game, actor, 'radio') * radioStormFactor(game, actor) > 0;
+  const relays = game.reimagined && senderLive ? heldRelaysOf(game, actor.faction) : [];
   const contacts = getLivingShips(game)
     .filter((ship) => ship.id !== actor.id && ship.faction === actor.faction
-      && radioReaches(game, actor, ship));
+      && (radioReaches(game, actor, ship) || relays.some((relay) => relayRadioCovers(game, relay, ship))));
   return {
     title: 'Radio traffic',
     lines: contacts.length
@@ -1059,9 +1160,11 @@ export const spreadSplashAt = (game, actor, target, impact, full, rng, creditSho
  * The shot is COUNTED here (shotsFired); the rolls wait for the impact, in the
  * continuum. The id rides a counter, never the RNG stream.
  */
-export const launchWarhead = (game, actor, target, kind, actionContext = null) => {
-  const dx = target.x - actor.x;
-  const dy = target.y - actor.y;
+export const launchWarhead = (game, actor, target, kind, actionContext = null, aimPoint = null) => {
+  const destX = Number.isFinite(aimPoint?.x) ? aimPoint.x : target.x;
+  const destY = Number.isFinite(aimPoint?.y) ? aimPoint.y : target.y;
+  const dx = destX - actor.x;
+  const dy = destY - actor.y;
   const span = Math.hypot(dx, dy) || 1;
   const context = actionContext ?? battleActionOf(game);
   const causal = context ? { ...context, ordnanceId: `${context.actionId}:ordnance` } : null;
@@ -1087,7 +1190,7 @@ export const launchWarhead = (game, actor, target, kind, actionContext = null) =
   return emitBattleRecord(launched, {
     kind: 'ordnance-launch', actor: causal?.actor ?? actor, target,
     actionId: causal?.actionId, ordnanceId: causal?.ordnanceId,
-    payload: { weapon: kind, result: 'pending', ordnanceId: warhead.id, destination: { x: target.x, y: target.y } },
+    payload: { weapon: kind, result: 'pending', ordnanceId: warhead.id, destination: { x: destX, y: destY } },
   });
 };
 
@@ -1233,6 +1336,28 @@ export const resolveAsteroidStrike = (game, ship) => {
   };
 };
 
+/**
+ * Locks a Reimagined hull's remaining helm turn budget after a committed maneuver
+ * (move, tow-move, disengage, or real-time course plot). Ensures the combined
+ * rotation of pre-maneuver helm orders, the maneuver itself, and any post-maneuver
+ * helm order never exceeds `MANEUVER.turnRate` (120°) in one stardate. Inert for
+ * classic hulls and drones.
+ */
+const lockTurnBudget = (game, before, after, available) => {
+  if (!hasArcs(game, before)) return game;
+  const rate = turnRateOf(game, before);
+  const turned = Math.round(Math.abs(shortestAngleDelta(facingOf(game, before), facingOf(game, after))));
+  if (!game.turnBudget?.[before.id] && turned === 0) return game;
+  const remaining = Math.max(0, Math.min(rate, Math.round(available - turned)));
+  return {
+    ...game,
+    turnBudget: {
+      ...(game.turnBudget ?? {}),
+      [before.id]: { origin: Math.round(facingOf(game, after)), budget: remaining },
+    },
+  };
+};
+
 const moveAction = (game, action, actor) => {
   const dx = Number(action.dx);
   const dy = Number(action.dy);
@@ -1242,13 +1367,15 @@ const moveAction = (game, action, actor) => {
   const y = actor.y + dy;
   const towPlan = maintainedTowMove(game, dx, dy, { course: game.realtime });
   if (towPlan?.error) return invalid(game, towPlan.error);
+  const availableTurn = turnBudgetRemaining(game, actor) ?? turnRateOf(game, actor);
   // Round 31: a real-time burn plots a destination — the integrator flies it,
   // early arrivals hold, and the boundary resolves what the arrival meets. No
   // capacity gate: speed limits the motion, not the order.
   if (game.realtime) {
     if (x < 0 || x > grid || y < 0 || y > grid) return invalid(game, 'Movement would leave the tactical map.');
-    const plotted = plotCourse(game, actor, x, y);
-    return result(emitBattleRecord(completeTurn(replaceShip(game, plotted)), {
+    const plotted = plotCourse(game, actor, x, y, availableTurn);
+    const turned = lockTurnBudget(replaceShip(game, plotted), actor, plotted, availableTurn);
+    return result(emitBattleRecord(completeTurn(turned), {
       kind: 'course-plotted', actor, target: actor,
       payload: { destination: { x, y }, consequences: shipConsequences(actor, plotted) },
     }), [`${actor.name} sets course for ${Math.round(x)},${Math.round(y)}.`]);
@@ -1258,9 +1385,9 @@ const moveAction = (game, action, actor) => {
   if (displacement > capacity) return invalid(game, `Movement exceeds engine capacity of ${capacity}.`);
   if (x < 0 || x > grid || y < 0 || y > grid) return invalid(game, 'Movement would leave the tactical map.');
   if (towPlan) {
-    const movedTug = applyHeading(game, actor, x, y);
+    const movedTug = { ...applyHeading(game, actor, x, y, availableTurn), ...(game.reimagined ? { maneuvered: true } : {}) };
     const movedTarget = applyHeading(game, towPlan.target, towPlan.targetEnd.x, towPlan.targetEnd.y);
-    let next = replaceShip(replaceShip(game, movedTug), movedTarget);
+    let next = lockTurnBudget(replaceShip(replaceShip(game, movedTug), movedTarget), actor, movedTug, availableTurn);
     next = emitBattleRecord(next, { kind: 'maintained-tow-move', actor, target: towPlan.target,
       payload: { destination: towPlan.targetEnd, consequences: shipConsequences(towPlan.target, movedTarget) } });
     const events = [], messages = [`${actor.name} moves to ${x}, ${y}, towing ${towPlan.target.name} to ${towPlan.targetEnd.x}, ${towPlan.targetEnd.y}.`];
@@ -1278,8 +1405,9 @@ const moveAction = (game, action, actor) => {
   // Round 23: the move implies the heading — a Reimagined hull ends the burn
   // facing the direction it traveled (inert elsewhere, so parity holds).
   // Slice 3: the maneuver prices a volley fired after it (composite miss).
-  const movedActor = { ...applyHeading(game, actor, x, y), ...(game.reimagined ? { maneuvered: true } : {}) };
-  const moved = emitBattleRecord(replaceShip(game, movedActor), {
+  const movedActor = { ...applyHeading(game, actor, x, y, availableTurn), ...(game.reimagined ? { maneuvered: true } : {}) };
+  const withMove = lockTurnBudget(replaceShip(game, movedActor), actor, movedActor, availableTurn);
+  const moved = emitBattleRecord(withMove, {
     kind: 'movement', actor, target: actor, payload: { cause: 'move', consequences: shipConsequences(actor, movedActor) },
   });
   const collision = resolveCollision(moved, movedActor);
@@ -1303,9 +1431,11 @@ const pullToward = (actor, target, pull, gridSize) => {
 /**
  * One tractor lock: how hard the beam pulls and where it lands the target.
  * Shared by the player's command and the autopilots' so both beams behave alike.
+ * Reimagined Cabal `gravitic` hulls (and captured Cabal prizes) gain +20% pull.
  */
 export const tractorLock = (actor, target, gridSize = GRID_SIZE, destination = null, tractorEff = 1) => {
-  const pull = systemUnits(actor, 'tractor') * TRACTOR_PULL_PER_UNIT * tractorEff;
+  const pullMult = factionTrait(actor)?.tractorPullMultiplier ?? 1;
+  const pull = Math.round(systemUnits(actor, 'tractor') * TRACTOR_PULL_PER_UNIT * tractorEff * pullMult * 100) / 100;
   // A directed tow aims the pull at `destination`; otherwise the target is reeled
   // straight toward the caster. The pull budget is the same either way.
   return { pull, position: pullToward(destination ?? actor, target, pull, gridSize) };
@@ -1464,6 +1594,9 @@ export const captureHull = (game, boarder, target, party) => {
       return ship;
     }),
   };
+  if (next.scenario === 'prize-war') {
+    next = { ...next, prizeScores: computePrizeScores(next) };
+  }
   next = emitBattleRecord(next, {
     kind: flip ? 'capture' : 'crew-transfer', actor: boarder, target,
     payload: {
@@ -1693,13 +1826,76 @@ const setOrder = (game, action, actor) => {
   if (ship.faction !== actor.faction) return invalid(game, 'Only Federation ships take your orders.');
   if (!isActive(ship)) return invalid(game, `${ship.name} cannot take orders.`);
   const type = action.order?.type;
-  if (!ORDER_TYPES.includes(type) && !['rescue', 'recover'].includes(type)) return invalid(game, `Unknown order: ${type}.`);
+  if (!ORDER_TYPES.includes(type)) return invalid(game, `Unknown order: ${type}.`);
 
   const order = { type, targetId: null };
   if (['rescue', 'recover'].includes(type)) {
-    const reason = type === 'recover' ? recoverOrderReason(game, ship) : rescueOrderReason(game, ship);
-    if (reason) return invalid(game, reason);
-    order.targetId = type === 'recover' ? game.operation.prizeId : game.operation.targetId;
+    if (isOperation(game)) {
+      const reason = type === 'recover' ? recoverOrderReason(game, ship) : rescueOrderReason(game, ship);
+      if (reason) return invalid(game, reason);
+      order.targetId = type === 'recover' ? game.operation.prizeId : game.operation.targetId;
+    } else if (type === 'rescue') {
+      if (ship.id === game.playerShipId || isImmovable(ship) || isDrone(ship)) {
+        return invalid(game, 'Choose an active mobile wingman to run a rescue tow.');
+      }
+      if (systemUnits(ship, 'tractor') <= 0 || systemUnits(ship, 'engines') <= 0) {
+        return invalid(game, 'The rescue tug needs working engines and tractor hardware.');
+      }
+      let target = action.targetId ? getShip(game, action.targetId) : null;
+      if (action.targetId) {
+        if (!target || !isActive(target) || target.faction !== ship.faction || target.id === ship.id || isImmovable(target) || isDrone(target) || target.crew <= 0) {
+          return invalid(game, 'A rescue order names an active friendly hull that can be towed.', true);
+        }
+      } else {
+        target = game.ships
+          .filter((s) => isActive(s) && s.faction === ship.faction && s.id !== ship.id && !isImmovable(s) && !isDrone(s) && s.crew > 0
+            && (s.encounter?.type === 'distress' || systemUnits(s, 'engines') === 0))
+          .sort((a, b) => (a.encounter?.type === 'distress' ? 0 : 1) - (b.encounter?.type === 'distress' ? 0 : 1)
+            || distance(ship, a) - distance(ship, b) || a.id.localeCompare(b.id))[0] ?? null;
+        if (!target) return invalid(game, 'No stranded friendly hull found to rescue.');
+      }
+      order.targetId = target.id;
+    } else {
+      // Ordinary Reimagined war `recover`: board a vacant derelict and escort it home.
+      if (isImmovable(ship) || isDrone(ship)) return invalid(game, 'Choose an active mobile hull to recover a prize.');
+      if (systemUnits(ship, 'engines') <= 0 || systemUnits(ship, 'transporter') <= 0 || ship.crew <= 1) {
+        return invalid(game, 'Recovery needs working engines, transporters, and crew to spare.');
+      }
+      let target = action.targetId ? getShip(game, action.targetId) : null;
+      if (action.targetId) {
+        if (!target || target.status !== 'vacant' || isImmovable(target)) {
+          return invalid(game, 'A recover order names a vacant derelict hull.', true);
+        }
+      } else {
+        target = game.ships
+          .filter((s) => s.status === 'vacant' && !isImmovable(s))
+          .sort((a, b) => distance(ship, a) - distance(ship, b) || a.id.localeCompare(b.id))[0] ?? null;
+        if (!target) return invalid(game, 'No vacant derelict hull available to recover.');
+      }
+      order.targetId = target.id;
+    }
+  } else if (type === 'relay') {
+    const relays = (game.terrain ?? []).filter((feature) => feature.type === 'relay');
+    if (relays.length === 0) return invalid(game, 'There are no relay nodes in this sector.');
+    const requestedId = action.order?.relayId ?? action.relayId ?? action.targetId ?? null;
+    const relay = requestedId
+      ? relays.find((feature) => feature.id === requestedId)
+      : [...relays].sort((a, b) => ((game.held?.[a.id] === ship.faction ? 1 : 0) - (game.held?.[b.id] === ship.faction ? 1 : 0))
+        || distance(ship, a) - distance(ship, b) || a.id.localeCompare(b.id))[0];
+    if (!relay) return invalid(game, 'Choose a valid relay node to hold or contest.');
+    order.targetId = relay.id;
+    order.relayId = relay.id;
+  } else if (type === 'rally') {
+    const grid = game.gridSize ?? GRID_SIZE;
+    const rawX = action.order?.x ?? action.x;
+    const rawY = action.order?.y ?? action.y;
+    const x = Number(rawX);
+    const y = Number(rawY);
+    if (rawX === undefined || rawY === undefined || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > grid || y < 0 || y > grid) {
+      return invalid(game, 'Rally order requires valid map coordinates.');
+    }
+    order.x = Math.round(x);
+    order.y = Math.round(y);
   } else if (type === 'board') {
     // The one targeted order whose subject is a derelict rather than an active
     // ship — and a Reimagined-war order only, so a classic war never
@@ -1726,13 +1922,16 @@ const setOrder = (game, action, actor) => {
   }
 
   const label = describeOrder(game, order);
-  let ordered = { ...game, orders: { ...(game.orders ?? {}), [ship.id]: order } };
+  const autoEvasive = type === 'withdraw' && game.stances?.[ship.id] !== 'silent'
+    ? { stances: { ...(game.stances ?? {}), [ship.id]: 'evasive' } }
+    : {};
+  let ordered = { ...game, ...autoEvasive, orders: { ...(game.orders ?? {}), [ship.id]: order } };
   if (isOperation(game) && [type, game.orders?.[ship.id]?.type, game.pendingOrders?.[ship.id]?.type].some((value) => ['rescue', 'recover'].includes(value))) {
     const pendingOrders = { ...game.pendingOrders };
     delete pendingOrders[ship.id];
     ordered = { ...ordered, pendingOrders };
   }
-  const delivered = () => isOperation(game) ? updateOperationOrderReports(reconcileMaintainedTow(prepareRescuePower(ordered))) : ordered;
+  const delivered = () => isOperation(game) ? updateOperationOrderReports(reconcileMaintainedTow(prepareRescuePower(ordered))) : reconcileMaintainedTow(ordered);
   if (ship.id === actor.id) return result(delivered(), `${ship.name} will ${label}.`);
   if (inRadioContact(game, actor, ship)) return result(delivered(), `${ship.name} acknowledges: ${label}.`);
   return result(
@@ -1786,9 +1985,22 @@ const setRefit = (game, action, actor) => {
  */
 const setPower = (game, action, actor) => {
   if (!game.reimagined) return invalid(game, 'Power management is only available in a Reimagined war.');
+  if (action.autoSurplus && action.fleet) {
+    const boosted = autoDistributeFleetSurplus(game, actor.faction);
+    if (boosted === game) return invalid(game, 'No unspent reactor surplus available to distribute.');
+    return result(boosted, 'Federation fleet distributes surplus reactor power across priority sinks.');
+  }
   const ship = getShip(game, action.shipId ?? game.playerShipId);
   if (!ship || !isActive(ship)) return invalid(game, 'No such hull to set power for.');
   if (ship.faction !== actor.faction) return invalid(game, 'Only Federation hulls take your power settings.');
+
+  if (action.autoSurplus || action.mode === 'auto-surplus') {
+    const allocation = distributePowerSurplus(game, ship);
+    return result(
+      { ...game, power: { ...(game.power ?? {}), [ship.id]: allocation } },
+      `${ship.name} distributes surplus power: ${describePower(allocation)}.`,
+    );
+  }
 
   let requested = action.allocation;
   if (!requested && POWER_SINKS.includes(action.sink) && Number.isFinite(Number(action.delta))) {
@@ -1829,12 +2041,15 @@ const setStance = (game, action, actor) => {
 };
 
 /**
- * Turns a hull to a new heading (round 23). Like stance and power it costs no
- * turn — a helm order, not a maneuver — and persists until the next move or turn.
- * Reimagined only, and only Federation hulls take your helm orders (the AI
- * captains face their threats by doctrine). Movement implies a heading anyway;
- * this is how a hull holding a gun line presents its strong fore arc without
- * burning the stardate.
+ * Turns a hull to a new heading (round 23, rate-limited per `MANEUVER.turnRate`).
+ * Like stance and power it costs no turn — a helm order, not a maneuver — and
+ * persists until the next move or turn. Reimagined only, and only Federation hulls
+ * take your helm orders (the AI captains face their threats by doctrine).
+ *
+ * Enforces the 120°/stardate helm rate across explicit helm orders and maneuvers
+ * via `game.turnBudget` (never attached to classic hulls). Requests beyond the
+ * remaining budget clamp to the limit with an explicit notice, and further turns
+ * once exhausted are refused until the next stardate.
  */
 const setFacing = (game, action, actor) => {
   if (!game.reimagined) return invalid(game, 'Directional shields are only available in a Reimagined war.');
@@ -1842,19 +2057,57 @@ const setFacing = (game, action, actor) => {
   if (!ship || !isActive(ship)) return invalid(game, 'No such hull to turn.');
   if (ship.faction !== actor.faction) return invalid(game, 'Only Federation hulls take your helm orders.');
   if (isDrone(ship)) return invalid(game, `${ship.name} has no heading to set.`);
+  const rate = turnRateOf(game, ship);
+  const currentFacing = Math.round(facingOf(game, ship));
+  const entry = game.turnBudget?.[ship.id];
+  const origin = entry && Number.isFinite(entry.origin) ? Math.round(normalizeDegrees(entry.origin)) : currentFacing;
+  const budget = entry && Number.isFinite(entry.budget)
+    ? Math.max(0, Math.min(rate, Math.round(entry.budget)))
+    : rate;
   // An absolute heading, or a relative turn (the console/menu helm buttons nudge
-  // by ±45°): both normalize into [0, 360) whole degrees.
-  let facing = null;
-  if (action.degrees !== undefined && Number.isFinite(Number(action.degrees))) {
-    facing = Math.round(normalizeDegrees(Number(action.degrees)));
-  } else if (action.deltaDegrees !== undefined && Number.isFinite(Number(action.deltaDegrees))) {
-    facing = Math.round(normalizeDegrees(facingOf(game, ship) + Number(action.deltaDegrees)));
+  // by ±45°): both normalize into [0, 360) whole degrees and obey the stardate rate.
+  const isAbsolute = action.degrees !== undefined && Number.isFinite(Number(action.degrees));
+  const isDelta = !isAbsolute && action.deltaDegrees !== undefined && Number.isFinite(Number(action.deltaDegrees));
+  if (!isAbsolute && !isDelta) return invalid(game, 'Turning requires a heading in degrees.');
+
+  let requested;
+  let clampedOffset;
+  let clamped = false;
+  if (isAbsolute) {
+    requested = Math.round(normalizeDegrees(Number(action.degrees)));
+    const deltaFromOrigin = shortestAngleDelta(origin, requested);
+    if (Math.abs(deltaFromOrigin) > budget) {
+      clamped = true;
+      clampedOffset = Math.sign(deltaFromOrigin) * budget;
+    } else {
+      clampedOffset = deltaFromOrigin;
+    }
+  } else {
+    const delta = Math.round(Number(action.deltaDegrees));
+    requested = Math.round(normalizeDegrees(currentFacing + delta));
+    const currentOffset = shortestAngleDelta(origin, currentFacing);
+    const desiredOffset = currentOffset + delta;
+    if (Math.abs(desiredOffset) > budget) {
+      clamped = true;
+      clampedOffset = Math.sign(desiredOffset) * budget;
+    } else {
+      clampedOffset = desiredOffset;
+    }
   }
-  if (facing === null) return invalid(game, 'Turning requires a heading in degrees.');
-  return result(
-    replaceShip(game, { ...ship, facing }),
-    `${ship.name} comes about, facing ${facing} degrees.`,
-  );
+
+  const facing = Math.round(normalizeDegrees(origin + clampedOffset));
+  const applied = Math.round(Math.abs(shortestAngleDelta(currentFacing, facing)));
+  if (clamped && applied === 0) {
+    return invalid(game, `${ship.name} has reached its ${rate}°/stardate helm turn limit — wait for the next stardate to turn further.`);
+  }
+  const nextTurnBudget = entry
+    ? game.turnBudget
+    : (applied > 0 ? { ...(game.turnBudget ?? {}), [ship.id]: { origin, budget } } : game.turnBudget);
+  const turned = replaceShip(nextTurnBudget ? { ...game, turnBudget: nextTurnBudget } : game, { ...ship, facing });
+  const message = clamped
+    ? `${ship.name} turns ${applied}° toward ${requested}°, facing ${facing} degrees (${rate}°/stardate helm limit reached).`
+    : `${ship.name} comes about, facing ${facing} degrees.`;
+  return result(turned, message);
 };
 
 /**
@@ -1904,19 +2157,24 @@ const disengageAction = (game, actor) => {
   const span = distance(actor, threat) || 1;
   const x = Math.max(0, Math.min(grid, Math.round(actor.x + ((actor.x - threat.x) / span) * capacity)));
   const y = Math.max(0, Math.min(grid, Math.round(actor.y + ((actor.y - threat.y) / span) * capacity)));
+  const availableTurn = turnBudgetRemaining(game, actor) ?? turnRateOf(game, actor);
   // Round 23: the escape burn sets the heading — the runner presents its weak aft
   // arc to whatever is chasing (Reimagined only; inert elsewhere).
   if (game.realtime) {
     // Round 31: the escape run plots a destination; the integrator flies it and
     // the boundary resolves what the runner arrives into.
-    const plotted = plotCourse(game, actor, x, y);
-    return result(emitBattleRecord(completeTurn(replaceShip(game, plotted)), {
+    const plotted = plotCourse(game, actor, x, y, availableTurn);
+    const turned = lockTurnBudget(replaceShip(game, plotted), actor, plotted, availableTurn);
+    return result(emitBattleRecord(completeTurn(turned), {
       kind: 'course-plotted', actor, target: actor,
       payload: { cause: 'disengage', threatId: threat.id, destination: { x, y }, consequences: shipConsequences(actor, plotted) },
     }), [`${actor.name} disengages from ${threat.name}, running to ${Math.round(x)},${Math.round(y)}.`]);
   }
-  const movedActor = applyHeading(game, actor, x, y);
-  const moved = emitBattleRecord(replaceShip(game, movedActor), {
+  // Stamp `maneuvered` so a post-disengage volley in the composite window pays
+  // composite aim pricing just like any other maneuver.
+  const movedActor = { ...applyHeading(game, actor, x, y, availableTurn), ...(game.reimagined ? { maneuvered: true } : {}) };
+  const withMove = lockTurnBudget(replaceShip(game, movedActor), actor, movedActor, availableTurn);
+  const moved = emitBattleRecord(withMove, {
     kind: 'movement', actor, target: actor,
     payload: { cause: 'disengage', threatId: threat.id, consequences: shipConsequences(actor, movedActor) },
   });
@@ -1927,6 +2185,132 @@ const disengageAction = (game, actor) => {
     ...collision.messages,
     ...strike.messages,
   ], { events: [...collision.events, ...strike.events] });
+};
+
+/**
+ * Active Sensor Ping (Stream 4, Reimagined only): free once-per-stardate sensor
+ * pulse that doubles nebula reveal range and pushes scanner/mapper reveal to 1.5x
+ * for 1 stardate while stamping `pingedTurn` on the emitter so enemies receive
+ * its bearing and can lock on even through nebula/silent cover.
+ */
+const sensorPingAction = (game, action, actor) => {
+  const pinger = action.shipId ? getShip(game, action.shipId) : actor;
+  const updatedShip = { ...pinger, pingedTurn: game.turn };
+  let next = replaceShip(game, updatedShip);
+  const brokeSilence = stanceOf(game, pinger) === 'silent';
+  if (brokeSilence) {
+    next = { ...next, stances: { ...(next.stances ?? {}), [pinger.id]: 'standard' } };
+  }
+  next = emitBattleRecord(next, {
+    kind: 'sensor-ping',
+    actor: pinger,
+    target: pinger,
+    payload: { turn: game.turn, brokeSilence },
+  });
+  return result(
+    next,
+    `${pinger.name} emits an active sensor ping — scanner/mapper boosted 1.5× and nebula reveal doubled for 1 stardate (bearing exposed to hostiles).${brokeSilence ? ' Silent running broken.' : ''}`,
+  );
+};
+
+/**
+ * Radio-gated one-click Fleet Signals (Stream 4, Reimagined only): broadcasts a
+ * doctrine signal assigning standing orders and combat stances to all Federation
+ * wingmen currently in radio contact with the command ship. Costs no stardate.
+ */
+const fleetSignalAction = (game, action, actor) => {
+  const signal = FLEET_SIGNALS[action.signal];
+  const wingmen = game.ships
+    .filter((ship) => ship.id !== actor.id && ship.faction === actor.faction && isActive(ship) && !isImmovable(ship) && !isDrone(ship))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const inContact = wingmen.filter((ship) => inRadioContact(game, actor, ship));
+  if (inContact.length === 0) {
+    return invalid(game, 'No Federation wingmen in radio contact to receive the fleet signal.');
+  }
+  const relays = (game.terrain ?? []).filter((feature) => feature.type === 'relay').sort((a, b) => a.id.localeCompare(b.id));
+  if (signal.id === 'relay-surge' && relays.length === 0) {
+    return invalid(game, 'There are no relay nodes in this sector to surge.');
+  }
+
+  const orders = { ...(game.orders ?? {}) };
+  const stances = { ...(game.stances ?? {}) };
+  const assigned = [];
+  const prioritizedRelays = signal.id === 'relay-surge'
+    ? [...relays].sort((a, b) => ((game.held?.[a.id] === actor.faction ? 1 : 0) - (game.held?.[b.id] === actor.faction ? 1 : 0)) || a.id.localeCompare(b.id))
+    : [];
+
+  inContact.forEach((ship, index) => {
+    let order = null;
+    let stance = null;
+    if (signal.id === 'line-abreast') {
+      const isSupport = ship.className === 'Carrier' || ship.className === 'Artillery';
+      order = { type: isSupport ? 'escort' : 'screen', targetId: actor.id };
+      stance = 'standard';
+    } else if (signal.id === 'general-pursuit') {
+      order = { type: 'focus', targetId: null };
+      stance = 'firing';
+    } else if (signal.id === 'damage-control') {
+      const cap = shieldCapacity(ship);
+      const template = templateSystems(ship);
+      const hardwareDamaged = Object.keys(template).some((sys) => systemUnits(ship, sys) < template[sys]);
+      const wounded = (cap > 0 && ship.shields < cap * 0.5) || hardwareDamaged;
+      if (wounded) order = { type: 'withdraw', targetId: null };
+      stance = 'evasive';
+    } else if (signal.id === 'relay-surge') {
+      const relay = prioritizedRelays[index % prioritizedRelays.length];
+      order = { type: 'relay', targetId: relay.id, relayId: relay.id };
+      stance = 'standard';
+    }
+    if (order) orders[ship.id] = order;
+    if (stance) stances[ship.id] = stance;
+    assigned.push(ship.id);
+  });
+
+  let next = reconcileMaintainedTow({ ...game, orders, stances });
+  next = emitBattleRecord(next, {
+    kind: 'fleet-signal',
+    actor,
+    target: actor,
+    payload: { signal: signal.id, assigned, outOfContact: wingmen.length - inContact.length },
+  });
+  const missed = wingmen.length - inContact.length;
+  return result(
+    next,
+    `Fleet signal "${signal.label}" acknowledged by ${unitName(inContact.length, 'wingman')}${missed > 0 ? ` (${missed} out of radio contact)` : ''}.`,
+  );
+};
+
+/**
+ * Drone Wing Commands (Stream 4, Reimagined only): re-tasks a carrier's live
+ * fighter drones between `'screen'` (escort carrier), `'harass'` (disrupt an
+ * enemy's flank/firing stance), and `'scout'` (push ahead into fog/nebulae to
+ * spot contacts for the fleet). Costs no stardate.
+ */
+const droneModeAction = (game, action, actor) => {
+  const subject = action.shipId ? getShip(game, action.shipId) : actor;
+  const carrier = subject?.droneOf ? getShip(game, subject.droneOf) : subject;
+  const mode = action.mode;
+  let targetId = null;
+  if (mode === 'harass' && action.targetId) {
+    const target = getShip(game, action.targetId);
+    if (!target || !isActive(target) || target.faction === actor.faction) {
+      return invalid(game, 'Harass mode requires an active enemy target.', true);
+    }
+    targetId = target.id;
+  }
+  const entry = { mode, targetId };
+  let next = {
+    ...game,
+    droneModes: { ...(game.droneModes ?? {}), [carrier.id]: entry },
+  };
+  next = emitBattleRecord(next, {
+    kind: 'drone-mode',
+    actor,
+    target: targetId ? getShip(game, targetId) : carrier,
+    payload: { carrierId: carrier.id, mode, targetId },
+  });
+  const targetName = targetId ? ` on ${getShip(game, targetId)?.name}` : '';
+  return result(next, `${carrier.name}'s drone wing tasked to ${mode}${targetName}.`);
 };
 
 const applyCommand = (game, action = {}) => {
@@ -1941,11 +2325,17 @@ const applyCommand = (game, action = {}) => {
       const found = targetEligibility(game, action, actor);
       if (found.error) return invalid(game, found.error, found.requiresTarget);
       const target = found.target;
-      const stopped = establishMaintainedTow(game, actor, target).game;
+      const slingshot = Boolean(action.slingshot);
+      const stopped = establishMaintainedTow(game, actor, target, { slingshot }).game;
       return result(completeTurn(stopped),
-      `${actor.name} establishes a maintained tow on ${target.name}. Normal movement now carries both ships at up to ${movementCapacity(stopped, actor)} units per stardate.`);
+        slingshot
+          ? `${actor.name} establishes a tractor slingshot on ${target.name}. Normal movement now slings both ships at up to ${movementCapacity(stopped, actor)} units per stardate.`
+          : `${actor.name} establishes a maintained tow on ${target.name}. Normal movement now carries both ships at up to ${movementCapacity(stopped, actor)} units per stardate.`);
     }
     case 'tow-release': return result(completeTurn(endMaintainedTow(game, 'Maintained tow released by the captain.')), `${actor.name} releases the maintained tow.`);
+    case 'sensor-ping': return sensorPingAction(game, action, actor);
+    case 'fleet-signal': return fleetSignalAction(game, action, actor);
+    case 'drone-mode': return droneModeAction(game, action, actor);
     case 'shields': {
       const flushed = flushShields(actor, game);
       return result(emitBattleRecord(completeTurn(replaceShip(game, flushed.ship)), {
@@ -1973,9 +2363,16 @@ const applyCommand = (game, action = {}) => {
     case 'scan': {
       const found = targetEligibility(game, action, actor);
       if (found.error) return invalid(game, found.error, found.requiresTarget);
+      const recovered = Boolean(found.recorderWreck);
       return result(
-        { ...game, scanned: { ...(game.scanned ?? {}), [found.target.id]: true } },
-        `Scan of ${found.target.name} complete.`,
+        {
+          ...game,
+          scanned: { ...(game.scanned ?? {}), [found.target.id]: true },
+          ...(recovered ? { flightRecorderRecovered: true } : {}),
+        },
+        recovered
+          ? `Flight recorder recovered from the wreck of ${found.target.name} — Captain ${found.target.captain} confirmed.`
+          : `Scan of ${found.target.name} complete.`,
         { report: scanReport(game, found.target) },
       );
     }
@@ -2026,19 +2423,93 @@ const applyCommand = (game, action = {}) => {
 };
 
 /**
- * Round 31: commands that spend a stardate in a turn-based war cycle on a
- * sim-time cooldown in a real-time one — `REALTIME.volleyInterval` stardates
- * between them, which preserves today's damage-per-stardate exactly. Movement
- * is not here: re-destination is free, because the drive, not the order book,
- * limits how fast a hull can go.
+ * Round 31 + Stream 5: real-time command cycles split cleanly into two
+ * uncoupled lanes — full combat/weapon actions (`REALTIME_COOLDOWN`, 1.0
+ * stardate via `readyAt`) and bridge utility actions (`REALTIME_UTILITY_COOLDOWN`,
+ * 0.5 stardates via `utilityReadyAt`). Firing phasers no longer locks out
+ * shield flushes, boarding transports, towing, or drone launches (and vice
+ * versa). Movement remains free: drive speed limits travel, not the order book.
  */
-const REALTIME_COOLDOWN = new Set(['shields', 'phasers', 'photons', 'spread', 'ion', 'tractor', 'hyperspace', 'transport', 'launch', 'self-destruct', 'tow-start', 'tow-release']);
-export { REALTIME_COOLDOWN };
+const REALTIME_COOLDOWN = new Set(['phasers', 'photons', 'spread', 'ion', 'tractor', 'hyperspace', 'self-destruct']);
+const REALTIME_UTILITY_COOLDOWN = new Set(['shields', 'transport', 'tow-start', 'tow-release', 'launch']);
+export { REALTIME_COOLDOWN, REALTIME_UTILITY_COOLDOWN };
+
+export const realtimeCooldownFor = (game, actionType, shipId = game?.playerShipId) => {
+  const now = game ? simTimeOf(game) : 0;
+  if (!game?.realtime) return { cycles: false, kind: null, interval: 0, readyAt: now };
+  if (REALTIME_COOLDOWN.has(actionType)) {
+    return { cycles: true, kind: 'weapon', interval: REALTIME.volleyInterval, readyAt: game.readyAt?.[shipId] ?? 0 };
+  }
+  if (REALTIME_UTILITY_COOLDOWN.has(actionType)) {
+    return { cycles: true, kind: 'utility', interval: REALTIME.utilityInterval ?? 0.5, readyAt: game.utilityReadyAt?.[shipId] ?? 0 };
+  }
+  return { cycles: false, kind: null, interval: 0, readyAt: now };
+};
+
+const QUEUEABLE_ACTIONS = new Set([
+  'move', 'disengage', 'phasers', 'photons', 'spread', 'ion', 'tractor',
+  'transport', 'shields', 'launch', 'tow-start', 'tow-release', 'hyperspace',
+  'self-destruct', 'pass',
+]);
+
+const sanitizeQueuedAction = (queued, actorId) => {
+  const clean = { type: queued.type, ...commandRequest(queued), actorId };
+  if (queued.transferCommand === true) clean.transferCommand = true;
+  if (queued.slingshot === true) clean.slingshot = true;
+  return clean;
+};
+
+const validateQueuedAction = (game, queued, actor) => {
+  if (!queued || typeof queued !== 'object' || typeof queued.type !== 'string' || !QUEUEABLE_ACTIONS.has(queued.type)) {
+    return unavailable('invalid-queue', 'Choose a valid follow-up action to queue.');
+  }
+  if (TARGET_ACTIONS.has(queued.type) && !(queued.type === 'tractor' && !queued.targetId)) {
+    if (!queued.targetId) return unavailable('target-required', 'A target is required for that queued action.', { requiresTarget: true });
+    const target = getShip(game, queued.targetId);
+    if (!target || target.status === 'destroyed') return unavailable('target-unavailable', 'That target is no longer available.');
+    if (target.id === actor.id) return unavailable('self-target', 'A ship cannot target itself.');
+    if (['phasers', 'photons', 'spread', 'ion'].includes(queued.type)) {
+      if (target.faction === actor.faction) return unavailable('wrong-allegiance', 'Weapons cannot fire on a friendly target.');
+      if (!isActive(target)) return unavailable('wrong-status', 'That target is not an active enemy ship.');
+    }
+  }
+  if (queued.type === 'move') {
+    if (!Number.isFinite(Number(queued.dx)) || !Number.isFinite(Number(queued.dy))) {
+      return unavailable('invalid-move', 'Queued movement requires numeric displacement coordinates.');
+    }
+  }
+  return {};
+};
+
+const queueFollowUpAction = (game, action) => {
+  const usable = commandEligibility(game, { type: 'pass' });
+  if (usable.error) return invalid(game, usable.error);
+  if (!game.realtime) return invalid(game, 'Follow-up order queueing is only available in a real-time war.');
+  const actor = usable.actor;
+  if (action.type === 'clear-queue') {
+    if (!game.queuedAction) return invalid(game, 'No follow-up action is currently queued.');
+    const cleared = { ...game };
+    delete cleared.queuedAction;
+    return result(cleared, `${actor.name} clears its queued follow-up order.`);
+  }
+  const check = validateQueuedAction(game, action.queued, actor);
+  if (check.error) return invalid(game, check.error, check.requiresTarget);
+  const queued = sanitizeQueuedAction(action.queued, actor.id);
+  const target = queued.targetId ? getShip(game, queued.targetId) : null;
+  const detail = target ? `${queued.type} on ${target.name}` : queued.type;
+  return result(
+    { ...game, queuedAction: queued, ...(game.autoConn ? { autoConn: false } : {}) },
+    `${actor.name} queues follow-up order: ${detail}.`,
+  );
+};
 
 /** Manual burns and volleys take the conn back from a real-time autopilot. */
 const REALTIME_MANUAL_CONN = new Set(['move', 'disengage', 'phasers', 'photons', 'spread', 'ion', 'tractor', 'hyperspace']);
 
 const applyManualCommand = (game, action = {}) => {
+  if (action.type === 'queue-action' || action.type === 'clear-queue') {
+    return queueFollowUpAction(game, action);
+  }
   // Slice 3: one maneuver slot and one volley slot per stardate in a
   // turn-based Reimagined war, maneuver first — a spent slot is refused, not
   // queued, and a volley always spends what is left of the stardate.
@@ -2054,8 +2525,15 @@ const applyManualCommand = (game, action = {}) => {
   let next = outcome.game;
   if (REALTIME_COOLDOWN.has(action.type)) {
     next = { ...next, readyAt: { ...(next.readyAt ?? {}), [game.playerShipId]: simTimeOf(game) + REALTIME.volleyInterval } };
+  } else if (REALTIME_UTILITY_COOLDOWN.has(action.type)) {
+    next = { ...next, utilityReadyAt: { ...(next.utilityReadyAt ?? {}), [game.playerShipId]: simTimeOf(game) + (REALTIME.utilityInterval ?? 0.5) } };
   }
   if (next.autoConn && REALTIME_MANUAL_CONN.has(action.type)) next = { ...next, autoConn: false };
+  if (next.queuedAction && (action.type === 'pass' || action.type === 'resign' || next.autoConn)) {
+    const cleared = { ...next };
+    delete cleared.queuedAction;
+    next = cleared;
+  }
   return next === outcome.game ? outcome : { ...outcome, game: next };
 };
 
@@ -2120,10 +2598,17 @@ const COMPOSITE_VOLLEY = new Set(['phasers', 'photons', 'spread', 'ion']);
 const volleyInRange = (game) => {
   const actor = getShip(game, game.playerShipId);
   if (!actor || !isActive(actor)) return false;
-  const reach = Math.max(0, ...[['phasers', RANGES.phasers], ['photons', RANGES.photons], ['spread', RANGES.spread], ['ion', RANGES.ion]]
+  if (ionStormZone(game, actor) === 'core') return false;
+  if (game.reimagined && stanceOf(game, actor) === 'silent') return false;
+  const reach = Math.max(0, ...[['phasers', weaponRange(game, actor, 'phasers')], ['photons', RANGES.photons], ['spread', RANGES.spread], ['ion', RANGES.ion]]
     .filter(([system]) => systemUnits(actor, system) > 0)
     .map(([, range]) => range));
-  return reach > 0 && game.ships.some((ship) => isActive(ship) && !isNeutral(ship) && ship.faction !== actor.faction && distance(actor, ship) <= reach);
+  return reach > 0 && game.ships.some((ship) => isActive(ship)
+    && !isNeutral(ship)
+    && ship.faction !== actor.faction
+    && distance(actor, ship) <= reach
+    && !nebulaHides(game, actor, ship)
+    && (!isOperation(game) || operationVisible(game, actor, ship)));
 };
 const compositeSlot = (game, prepared, action) => {
   if (!prepared.reimagined || prepared.realtime || game.phase !== 'computer') return game;

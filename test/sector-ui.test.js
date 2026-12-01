@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FACTIONS, SECTOR } from '../game/constants.js';
-import { createCampaign, nodeById, travelTo, startNodeBattle, resolveNodeBattle } from '../game/campaign.js';
+import { createCampaign, isDriftNode, nodeById, travelTo, startNodeBattle, resolveNodeBattle, resolveDriftNode, previewNodeBattle, OPERATION_CONSEQUENCES } from '../game/campaign.js';
 import { engagementDebriefHtml, serviceHistoryHtml, campaignMemorialHtml, renderSectorScreen, sectorLayout, sectorResultsHtml, sectorSideHtml, sectorSvg, SECTOR_VIEW } from '../ui/sector.js';
 import { factionBadgeHtml, factionIdentity } from '../ui/faction-identity.js';
 
@@ -29,7 +29,7 @@ const campaignAtEnemy = () => {
   throw new Error('no seed produced an enemy-held first-column node');
 };
 
-test('debrief explains inherited and new damage, actual credits and affordable choices without mutation', () => {
+test('debrief renders scannable after-action delta table, actual credits and affordable choices without mutation', () => {
   const campaign = campaignAtEnemy();
   campaign.fleet[0].shields = 100;
   const started = startNodeBattle(campaign, campaign.currentNode, { battleId: 'ui-debrief' });
@@ -37,8 +37,12 @@ test('debrief explains inherited and new damage, actual credits and affordable c
   const resolved = resolveNodeBattle({ ...started, battle: { ...started.battle, game } }, { strategy: false });
   const before = JSON.stringify(resolved);
   const html = engagementDebriefHtml(resolved);
-  assert.match(html, /entered with shields 100/); assert.match(html, /engagement change shields -30/);
-  assert.match(html, /new system damage engines -5/); assert.match(html, /cannot afford this overhaul/);
+  assert.match(html, /class="debrief-table"/);
+  assert.match(html, /100→70/);
+  assert.match(html, /\(-30\)/);
+  assert.match(html, /damage: engines -5/);
+  assert.match(html, /disabled: engines/);
+  assert.match(html, /cannot afford this overhaul/);
   assert.match(html, /travel remains available when route rules allow/);
   assert.match(html, new RegExp(`balance 0 → ${resolved.credits} cr`));
   assert.match(html, /href="#sector-dockyard"/); assert.match(html, /href="#sector-map"/);
@@ -155,6 +159,8 @@ test('the side panel shows the dockyard only on Federation-held ground', () => {
   const wounded = { ...home, fleet: home.fleet.map((record) => (record.id === 'vet-fed-flagship' ? { ...record, shields: 50 } : record)) };
   const html = sectorSideHtml(wounded, 'home');
   assert.ok(html.includes('Dockyard offers ·'));
+  assert.ok(html.includes('dockyard-ship-group'), 'dockyard groups repairs/refits by ship');
+  assert.ok(html.includes('dockyard-commissions'), 'commissions sit in their own section');
   assert.ok(html.includes('data-sector-action="buy"'));
   assert.ok(html.includes('data-offer="shields:vet-fed-flagship"'));
   const poorHtml = sectorSideHtml({ ...wounded, credits: 1 }, 'home');
@@ -219,4 +225,103 @@ test('carried prizes show current Federation ownership and original alliance sep
   const line = html.match(/<li><b>[\s\S]*?<\/li>/)[0];
   assert.ok(line.includes(factionBadgeHtml('Federation')));
   assert.ok(line.includes(`taken from ${factionBadgeHtml('Cabal')}`));
+});
+
+test('Living Sector SVG & inspector render Operation nodes, Deep-Space Drift choices, Starbase Fortress, and Survey Intel', () => {
+  let campaign = null;
+  let opNode = null;
+  let driftNode = null;
+  for (const seed of ['living-sector-ui', 'living-1', 'living-2', 'living-3', 'living-4', 'living-5']) {
+    const candidate = createCampaign({ seed });
+    const op = candidate.sector.nodes.find((n) => n.kind === 'operation');
+    const drift = candidate.sector.nodes.find((n) => isDriftNode(n));
+    if (op && drift) { campaign = candidate; opNode = op; driftNode = drift; break; }
+  }
+  const fortressNode = campaign?.sector.nodes.find((n) => n.id === 'objective');
+  assert.ok(campaign && opNode && driftNode && fortressNode, 'generated sector includes operation, drift, and fortress nodes');
+
+  const enemyNode = campaign.sector.nodes.find((n) => n.owner && n.owner !== FACTIONS.FEDERATION && n.id !== 'objective');
+  const intelPreview = previewNodeBattle(campaign, enemyNode.id);
+  const withIntel = { ...campaign, intel: { [enemyNode.id]: intelPreview } };
+
+  const svg = sectorSvg(withIntel, { selectedId: opNode.id });
+  assert.ok(svg.includes('kind-operation'), 'operation node renders operation SVG class');
+  assert.ok(svg.includes('sector-op-pip'), 'operation node renders typed consequence pip');
+  assert.ok(svg.includes('kind-drift'), 'drift node renders anomaly SVG class');
+  assert.ok(svg.includes('kind-fortress'), 'objective fortress node renders citadel SVG class');
+  assert.ok(svg.includes('sector-intel-pip'), 'scouted node wears Survey Intel pip');
+
+  const opHtml = sectorSideHtml(withIntel, opNode.id);
+  assert.ok(opHtml.includes('sector-op-card'), 'inspector shows operation callout');
+  assert.ok(opHtml.includes(OPERATION_CONSEQUENCES[opNode.consequence].label), 'inspector badges operation consequence');
+
+  const fortressHtml = sectorSideHtml(withIntel, fortressNode.id);
+  assert.ok(fortressHtml.includes('sector-fortress-card'), 'inspector shows Starbase Fortress warning');
+
+  const intelHtml = sectorSideHtml(withIntel, enemyNode.id);
+  assert.ok(intelHtml.includes('sector-intel-card'), 'inspector renders Survey Intel garrison preview');
+  assert.ok(intelHtml.includes('Survey Intel'), 'Survey Intel label is visible');
+
+  // Stand on the Drift node: Explore & Bypass buttons appear, then disappear after resolution.
+  const onDrift = { ...withIntel, currentNode: driftNode.id };
+  const driftBefore = sectorSideHtml(onDrift, driftNode.id);
+  assert.ok(driftBefore.includes('data-sector-action="drift-explore"'));
+  assert.ok(driftBefore.includes('data-sector-action="drift-bypass"'));
+  const bypassed = resolveDriftNode(onDrift, 'bypass', { strategy: false });
+  const driftAfter = sectorSideHtml(bypassed, driftNode.id);
+  assert.ok(!driftAfter.includes('data-sector-action="drift-explore"'), 'resolved drift hides action buttons');
+  assert.ok(driftAfter.includes('sector-drift-card resolved'), 'resolved drift shows recorded outcome');
+});
+
+test('Living Sector side panel surfaces Nemesis dossier, Captain Specializations, Vouchers, Scrap, Crew Transfer, Refit Swap, and Real-Time tag', () => {
+  const base = createCampaign({ seed: 'living-dock-ui', realtime: true });
+  const flagship = base.fleet[0];
+  const cruiser = base.fleet[1];
+  const enriched = {
+    ...base,
+    credits: 80,
+    overhaulVouchers: 2,
+    fleet: base.fleet.map((ship, idx) => {
+      if (idx === 0) return { ...ship, shields: 40, kills: 4, engagements: 3, systems: { ...ship.systems, phasers: (ship.systems?.phasers ?? 0) + 1 } };
+      if (idx === 1) return { ...ship, crew: Math.max(10, Math.floor((ship.crew ?? 80) / 2)), prize: { from: 'Axis', byFaction: 'Federation', turn: 1 } };
+      return ship;
+    }),
+    serviceRecords: {
+      ...base.serviceRecords,
+      roster: {
+        ...(base.serviceRecords?.roster ?? {}),
+        [flagship.campaignShipId]: {
+          ...(base.serviceRecords?.roster?.[flagship.campaignShipId] ?? {}),
+          campaignShipId: flagship.campaignShipId,
+          name: flagship.name,
+          captain: flagship.captain,
+          engagements: 3,
+          current: { kills: 4 },
+        },
+      },
+    },
+    nemesis: {
+      id: 'nem-1',
+      name: 'Dreadclaw',
+      captain: 'Vorn',
+      faction: base.sector.enemies[0],
+      className: 'Battle Cruiser',
+      encounters: 2,
+      escapes: 1,
+      defeated: false,
+      scars: [{ cause: 'phasers', arc: 'fore', weight: 2 }],
+    },
+  };
+  elements.clear();
+  renderSectorScreen(enriched, { selectedId: 'home' });
+  assert.match(read('#sector-meta').textContent, /Real-Time/);
+  assert.match(read('#sector-meta').textContent, /2 vouchers/);
+  const side = read('#sector-side').innerHTML;
+  assert.ok(side.includes('sector-nemesis-card'), 'Nemesis dossier card renders');
+  assert.ok(side.includes('Dreadclaw'), 'Nemesis vessel name displays');
+  assert.ok(side.includes('spec-badge'), 'Captain Specialization badge renders on veteran ship');
+  assert.ok(side.includes('data-sector-action="voucher"'), 'Overhaul Voucher redemption button renders for damaged hull');
+  assert.ok(side.includes('data-sector-action="scrap"'), 'Scrap Prize button renders in dockyard');
+  assert.ok(side.includes('data-sector-action="transfer-crew"'), 'Crew Transfer control renders in dockyard');
+  assert.ok(side.includes('data-sector-action="swap-refit"'), 'Modular Refit Swap button renders when refit is installed');
 });

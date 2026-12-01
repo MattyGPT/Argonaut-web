@@ -128,3 +128,20 @@ test('debrief markup escapes hull names rather than injecting them', () => {
   assert.doesNotMatch(markup, /<img src=x/);
   assert.match(markup, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
+
+test('operation panel supports Contested Recovery, Break the Blockade, and campaignMode', () => {
+  const recovery = createOperationGame({ template: 'recovery', battleId: 'debrief-rec' });
+  const recoveryHtml = operationPanelMarkup(recovery);
+  assert.match(recoveryHtml, /Contested Recovery/);
+  assert.match(recoveryHtml, /data-operation-action="retry"/);
+
+  const blockade = createOperationGame({ template: 'blockade', battleId: 'debrief-blk' });
+  const blockadeHtml = operationPanelMarkup(blockade);
+  assert.match(blockadeHtml, /Break the Blockade/);
+
+  const campaignOpHtml = operationPanelMarkup(blockade, { campaignMode: true });
+  assert.match(campaignOpHtml, /CAMPAIGN OPERATION/i);
+  assert.match(campaignOpHtml, /data-operation-action="end"/);
+  assert.doesNotMatch(campaignOpHtml, /data-operation-action="retry"/, 'campaign operation hides standalone retry');
+  assert.doesNotMatch(campaignOpHtml, /data-operation-action="return"/, 'campaign operation hides standalone return');
+});

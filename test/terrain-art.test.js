@@ -12,13 +12,22 @@ test('materials are bounded, deterministic, culled offscreen and optional; core 
   assert.equal(terrainMaterial(region, win, false), '');
   assert.equal(terrainMaterial(region, { ...win, minY: 31 }), '');
   assert.notEqual(terrainMaterial(region, { ...win, minY: 30 }), '', 'keep detail touching the edge');
-  assert.equal(terrainMaterial({ ...region, type: 'relay' }, win), '');
+  const relay = { ...region, id: 'relay-1', type: 'relay' };
+  assert.equal(terrainMaterial(relay, win), terrainMaterial(relay, win));
+  assert.equal((terrainMaterial(relay, win).match(/<span/g) ?? []).length, 1);
+  assert.equal(terrainMaterial(relay, win, false), '');
+  assert.equal(terrainMaterial(relay, { ...win, minY: 31 }), '');
+  assert.equal(terrainMaterial({ ...region, type: 'unknown' }, win), '');
   assert.match(stormCore({ type: 'ion-storm' }), /--core:60%/);
 });
 
 test('terrain exports meet budgets and retain verifiable originals and prompts', () => {
   const root = new URL('../assets/terrain/', import.meta.url);
   const manifest = JSON.parse(readFileSync(new URL('manifest.json', root)));
+  const files = manifest.assets.map((asset) => asset.file);
+  for (const expected of ['nebula-v2.png', 'asteroids-v2.png', 'ion-storm-v2.png', 'beacon-v2.png', 'relay-v2.png']) {
+    assert.ok(files.includes(expected), `manifest includes ${expected}`);
+  }
   let bytes = 0, decoded = 0;
   for (const asset of manifest.assets) {
     const path = new URL(asset.file, root);

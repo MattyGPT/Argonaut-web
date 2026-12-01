@@ -68,7 +68,7 @@ test('no check hardcodes a browser channel again', async () => {
 test('the quarantine names only real checks, so it cannot rot into a permanent exclusion', async () => {
   const suite = await discoverSuite();
   const entries = Object.entries(QUARANTINE);
-  assert.ok(entries.length > 0, 'the 2026-11-11 triage quarantined five checks');
+  assert.equal(entries.length, 0, 'all five 2026-11-11 quarantined checks are now resolved and enforced');
   for (const [name, reason] of entries) {
     assert.ok(suite.includes(name), `${name} is a real browser check, not a stale or misspelled entry`);
     assert.ok(typeof reason === 'string' && reason.length > 20, `${name} records the failure it is quarantined for`);

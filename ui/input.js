@@ -1,12 +1,13 @@
-import { GRID_SIZE, SURGICAL_DAMAGE_FACTOR, WEAPONS } from '../game/constants.js';
+import { GRID_SIZE, SCENARIO_IDS, SURGICAL_DAMAGE_FACTOR, WEAPONS } from '../game/constants.js';
 import { factionText } from './faction-identity.js';
 import { worldFromViewport } from './camera.js';
+import { escapeHtml } from './html.js';
 
 /** Normalize new-game choices at submission, even if hidden controls are stale. */
-export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = false, scenario = 'annihilation', loadout = null } = {}) => {
+export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = false, scenario = 'annihilation', loadout = null, volatileSpace, campaignRealtime } = {}) => {
   const reimagined = ruleset === 'reimagined';
   const wantsCampaign = reimagined && Boolean(campaign);
-  const validScenario = ['annihilation', 'defend-xanadu', 'hunt-the-vendetta'].includes(scenario)
+  const validScenario = SCENARIO_IDS.includes(scenario)
     && !(scenario === 'defend-xanadu' && loadout?.xanadu === false);
   return {
     reimagined,
@@ -14,6 +15,8 @@ export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = 
     realtime: reimagined && !wantsCampaign && Boolean(realtime),
     scenario: reimagined && validScenario ? scenario : 'annihilation',
     loadout: reimagined ? loadout : null,
+    ...(volatileSpace !== undefined ? { volatileSpace: reimagined && !wantsCampaign && Boolean(volatileSpace) } : {}),
+    ...(campaignRealtime !== undefined ? { campaignRealtime: wantsCampaign && Boolean(campaignRealtime) } : {}),
   };
 };
 
@@ -41,6 +44,8 @@ const keys = Object.freeze({
   T: 'spread',
   x: 'disengage',
   X: 'disengage',
+  v: 'sensor-ping',
+  V: 'sensor-ping',
   p: 'pass',
   P: 'pass',
   f: 'fleet',
@@ -64,7 +69,7 @@ const isFocusable = (element) => Boolean(element?.matches?.('button, input, sele
  */
 const restingShipId = (target) => {
   const node = target?.closest?.('[data-ship-id]');
-  if (!node || node.closest?.('#minimap') || node.closest?.('#ship-menu')) return null;
+  if (!node || node.closest?.('#minimap') || node.closest?.('#ship-menu') || node.closest?.('#console') || node.closest?.('#fleet-drawer-panel')) return null;
   return node.dataset.shipId ?? null;
 };
 
@@ -96,6 +101,12 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
   });
   root.addEventListener('focusout', () => restOn(null));
   root.addEventListener('click', (event) => {
+    // Ship menu tabs (Actions | Interior) switch inspector panes without spending a turn.
+    const menuTab = event.target.closest('[data-menu-tab]');
+    if (menuTab) {
+      dispatch({ type: 'menu-tab', tab: menuTab.dataset.menuTab });
+      return;
+    }
     // Refit choices live beside the order picker and carry the hull they are for.
     const refitButton = event.target.closest('[data-refit]');
     if (refitButton) {
@@ -129,12 +140,51 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
       dispatch({ type: 'arcFocus', arc: shipArcButton.dataset.shipArcFocus || null, shipId: shipArcButton.dataset.arcFocusShip });
       return;
     }
+    // Carrier drone wing mode buttons live in the console and ship menu (Stream 4).
+    const droneModeButton = event.target.closest('[data-drone-mode]');
+    if (droneModeButton) {
+      if (droneModeButton.disabled) return;
+      dispatch({
+        type: 'drone-mode',
+        mode: droneModeButton.dataset.droneMode,
+        ...(droneModeButton.dataset.droneShip ? { shipId: droneModeButton.dataset.droneShip } : {}),
+      });
+      return;
+    }
+    // Real-time follow-up action queue button (Stream 5).
+    const queueBtn = event.target.closest('[data-queue-command]');
+    if (queueBtn) {
+      if (queueBtn.disabled || queueBtn.getAttribute?.('aria-disabled') === 'true') return;
+      const queued = {
+        type: queueBtn.dataset.queueCommand,
+        ...(queueBtn.dataset.queueTarget ? { targetId: queueBtn.dataset.queueTarget } : {}),
+        ...(queueBtn.dataset.queueSlingshot === 'true' ? { slingshot: true } : {}),
+      };
+      dispatch({ type: 'queue-action', queued });
+      return;
+    }
     // Ship-menu commands carry the hull they were opened for, so they skip the
     // target prompt the console buttons need.
     const menuCommand = event.target.closest('[data-ship-command]');
     if (menuCommand) {
       if (menuCommand.disabled || menuCommand.getAttribute?.('aria-disabled') === 'true') return;
-      dispatch({ type: menuCommand.dataset.shipCommand, targetId: menuCommand.dataset.shipTarget });
+      dispatch({
+        type: menuCommand.dataset.shipCommand,
+        targetId: menuCommand.dataset.shipTarget,
+        ...(menuCommand.dataset.shipSlingshot === 'true' ? { slingshot: true } : {}),
+      });
+      return;
+    }
+    // One-click reactor/relay surplus auto-distribution (Stream 4).
+    const surplusButton = event.target.closest('[data-power-surplus]');
+    if (surplusButton) {
+      if (surplusButton.disabled) return;
+      dispatch({
+        type: 'power',
+        autoSurplus: true,
+        fleet: surplusButton.dataset.powerSurplus !== 'ship',
+        ...(surplusButton.dataset.powerShip ? { shipId: surplusButton.dataset.powerShip } : {}),
+      });
       return;
     }
     // Reactor power pips live in the console and nudge one sink by a delta. Setting
@@ -165,8 +215,8 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
     }
     // The menu body is not empty space: clicking it may never become a maneuver.
     if (event.target.closest('#ship-menu')) return;
-    // Neither is the camera or HUD chrome (minimap, zoom buttons, terrain controls, legend) that overlays the map.
-    if (event.target.closest('#minimap') || event.target.closest('#camera-controls') || event.target.closest('#terrain-controls') || event.target.closest('#map-legend')) return;
+    // Neither is the camera or HUD chrome (minimap, zoom buttons, terrain controls, legend, focus pill, fleet drawer, mini schematic) that overlays the map or console.
+    if (event.target.closest('#minimap') || event.target.closest('#camera-controls') || event.target.closest('#terrain-controls') || event.target.closest('#map-legend') || event.target.closest('#focus-pill') || event.target.closest('#fleet-drawer-panel') || event.target.closest('.flagship-mini-schematic')) return;
     const command = event.target.closest('[data-command]')?.dataset.command;
     if (command) dispatch({ type: command });
     const ship = event.target.closest('[data-ship-id]')?.dataset.shipId;
@@ -177,11 +227,40 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
     // in grid percentages, so the click offset converts straight to coordinates.
     const map = event.target.closest('#map');
     if (!map?.getBoundingClientRect) return;
+    if (map.dataset?.suppressClick === '1') {
+      delete map.dataset.suppressClick;
+      return;
+    }
     // An open ship menu takes the next map click the way any popover does: it closes
     // instead of firing a maneuver at the point the player clicked to dismiss it.
     if (document.querySelector('#ship-menu[open]')) {
       dispatch({ type: 'menu-close' });
       return;
+    }
+    // Magnetic ship-click forgiveness (~4px): a near-miss on a ship edge selects
+    // the hull rather than accidentally burning a turn on a move order.
+    if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && map.querySelectorAll) {
+      const PAD = 4;
+      let nearest = null;
+      let nearestDist = Infinity;
+      for (const candidate of map.querySelectorAll('.ship[data-ship-id]')) {
+        const box = candidate.getBoundingClientRect?.();
+        if (!box || !box.width || !box.height) continue;
+        if (event.clientX >= box.left - PAD && event.clientX <= box.right + PAD
+          && event.clientY >= box.top - PAD && event.clientY <= box.bottom + PAD) {
+          const cx = box.left + box.width / 2;
+          const cy = box.top + box.height / 2;
+          const d = Math.hypot(event.clientX - cx, event.clientY - cy);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearest = candidate.dataset.shipId;
+          }
+        }
+      }
+      if (nearest) {
+        dispatch({ type: 'map-select', targetId: nearest });
+        return;
+      }
     }
     const rect = map.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -196,16 +275,34 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
   });
 
   document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (root?.hidden) return;
     if (event.target.matches('input,select,textarea')) return;
     // A modal prompt owns the keyboard. Without this guard Escape resigns command
     // instead of dismissing the dialog, and command keys fire behind the modal.
     if (document.querySelector('dialog[open]')) return;
-    // An open ship menu takes Escape the same way: it closes, and the resign
-    // confirmation stays out of a keystroke that meant "put the popover away".
-    if (event.key === 'Escape' && document.querySelector('#ship-menu[open]')) {
-      event.preventDefault();
-      dispatch({ type: 'menu-close' });
-      return;
+    // Layered Escape chain: dismiss transient overlays before offering Resign.
+    if (event.key === 'Escape') {
+      if (document.querySelector('#ship-menu[open]')) {
+        event.preventDefault();
+        dispatch({ type: 'menu-close' });
+        return;
+      }
+      if (document.body?.classList?.contains('fleet-drawer-open')) {
+        event.preventDefault();
+        dispatch({ type: 'fleet-drawer-close' });
+        return;
+      }
+      if (document.body?.classList?.contains('legend-open')) {
+        event.preventDefault();
+        dispatch({ type: 'legend-close' });
+        return;
+      }
+      if (document.body?.classList?.contains('focus-mode')) {
+        event.preventDefault();
+        dispatch({ type: 'focus-exit' });
+        return;
+      }
     }
     // Tab is the original's "pass turn", but swallowing it traps keyboard users on
     // whichever control they reached first — the command panel is twenty buttons that
@@ -232,23 +329,24 @@ let activeTargetPrompt = null;
 /** Called by the app's live redraw/frame boundary; preserves the selected ID. */
 export const refreshTargetPrompt = () => activeTargetPrompt?.();
 
-const escapeOption = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[char]);
-
 export const promptForTarget = (title, ships, options = {}) => new Promise((resolve) => {
   const dialog = document.querySelector('#target-dialog');
   const form = document.querySelector('#target-form');
   const select = document.querySelector('#target-select');
   document.querySelector('#target-title').textContent = title;
   select.innerHTML = ships
-    .map((ship) => `<option value="${escapeOption(ship.id)}">${escapeOption(ship.name)} — ${escapeOption(factionText(ship.faction))} (${escapeOption(ship.status)})</option>`)
+    .map((ship) => {
+      const label = options.formatOption
+        ? options.formatOption(ship)
+        : `${ship.name} — ${factionText(ship.faction)} (${ship.status})`;
+      return `<option value="${escapeHtml(ship.id)}">${escapeHtml(label)}</option>`;
+    })
     .join('');
   if (options.defaultId) {
     // A named hull that went away must keep its identity. Never let the browser
     // select the first remaining contact in its place.
     if (!ships.some((ship) => ship.id === options.defaultId)) {
-      select.innerHTML += `<option value="${escapeOption(options.defaultId)}">Selected target unavailable</option>`;
+      select.innerHTML += `<option value="${escapeHtml(options.defaultId)}">Selected target unavailable</option>`;
     }
     select.value = options.defaultId;
   }
@@ -267,14 +365,8 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
   focusLabel.hidden = !precision;
   powerLabel.hidden = !precision;
   readout.hidden = !precision;
+  let syncFocusSystems = null;
   if (precision) {
-    focusSelect.innerHTML = ['standard', ...precision.systems]
-      .map((name) => `<option value="${name}">${name === 'standard' ? 'Standard targeting' : name[0].toUpperCase() + name.slice(1)}</option>`)
-      .join('');
-    focusSelect.value = [...focusSelect.options].some((option) => option.value === precision.focus)
-      ? precision.focus
-      : 'standard';
-    powerSlider.value = String(Number.isFinite(precision.power) ? precision.power : 100);
     const describe = () => {
       const power = Number(powerSlider.value);
       const scaled = precision.nominal * (power / 100);
@@ -283,9 +375,23 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
         ? `≈ ${Math.max(0, Math.round(scaled * (1 - spread)))}–${Math.round(scaled * (1 + spread))} damage, standard spread.`
         : `≈ up to ${Math.round(scaled * SURGICAL_DAMAGE_FACTOR)} damage to ${focusSelect.value}, no crew losses.`;
     };
+    const populateSystems = (preferredFocus) => {
+      const rawList = precision.systemsForTarget?.(select.value) ?? precision.systems ?? [];
+      const entries = rawList.map((item) => (typeof item === 'string'
+        ? { value: item, label: item[0].toUpperCase() + item.slice(1) }
+        : item));
+      focusSelect.innerHTML = [{ value: 'standard', label: 'Standard targeting' }, ...entries]
+        .map((entry) => `<option value="${escapeHtml(entry.value)}">${escapeHtml(entry.label)}</option>`)
+        .join('');
+      const hasOption = [...(focusSelect.options ?? [])].some((option) => option.value === preferredFocus);
+      focusSelect.value = hasOption ? preferredFocus : 'standard';
+      describe();
+    };
+    powerSlider.value = String(Number.isFinite(precision.power) ? precision.power : 100);
+    syncFocusSystems = () => populateSystems(focusSelect.value || precision.focus);
+    populateSystems(precision.focus);
     powerSlider.oninput = describe;
     focusSelect.onchange = describe;
-    describe();
   }
 
   let resolved = false;
@@ -299,15 +405,28 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     } : {}),
   });
   const explanation = document.querySelector('#target-explanation');
+  const shotFactors = document.querySelector('#target-shot-factors');
   const confirm = form.querySelector?.('button[value="confirm"]') ?? document.querySelector('#target-form button[value="confirm"]');
+  const queueBtn = form.querySelector?.('#target-queue-btn') ?? document.querySelector('#target-queue-btn');
   const inspect = () => {
-    const result = options.availability?.(details()) ?? { available: Boolean(select.value), text: select.value ? '' : 'No known target is available.' };
+    const current = details();
+    const result = options.availability?.(current) ?? { available: Boolean(select.value), text: select.value ? '' : 'No known target is available.' };
     if (explanation) { explanation.hidden = !result.text; explanation.textContent = result.text ?? ''; }
+    if (shotFactors) {
+      const html = options.shotPreview?.(current) ?? '';
+      shotFactors.hidden = !html;
+      if (shotFactors.innerHTML !== html) shotFactors.innerHTML = html;
+    }
     if (confirm) confirm.disabled = !result.available;
+    if (queueBtn) {
+      const allowQueue = Boolean(options.canQueue?.(current, result));
+      queueBtn.hidden = !allowQueue;
+      queueBtn.disabled = !allowQueue;
+    }
     return result;
   };
   activeTargetPrompt = inspect;
-  select.onchange = inspect;
+  select.onchange = () => { syncFocusSystems?.(); inspect(); };
   document.querySelector('#crew-amount').oninput = inspect;
   document.querySelector('#transfer-command').onchange = inspect;
   if (precision) {
@@ -322,6 +441,7 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     select.onchange = null;
     document.querySelector('#crew-amount').oninput = null;
     document.querySelector('#transfer-command').onchange = null;
+    if (queueBtn) queueBtn.hidden = true;
     resolve(value);
   };
   const close = () => {
@@ -330,6 +450,13 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     if (!resolved && !dialog.open) finish(null);
   };
   form.onsubmit = (event) => {
+    if (event?.submitter?.value === 'queue') {
+      const current = details();
+      const result = inspect();
+      if (!options.canQueue?.(current, result)) { event.preventDefault?.(); return; }
+      finish({ ...current, queueFollowUp: true });
+      return;
+    }
     // The select always carries a value, so dismissing this prompt used to fire
     // the command at whichever target had been preselected for it.
     if (!submittedConfirm(event)) return finish(null);
@@ -365,6 +492,12 @@ export const promptForConfirmation = (title, message) => new Promise((resolve) =
 export const promptForCoordinates = (title, labels, options = {}) => new Promise((resolve) => {
   const dialog = document.querySelector('#coordinate-dialog');
   const form = document.querySelector('#coordinate-form');
+  const firstInput = document.querySelector('#first-coordinate');
+  const secondInput = document.querySelector('#second-coordinate');
+  if (options.clear) {
+    firstInput.value = '';
+    secondInput.value = '';
+  }
   document.querySelector('#coordinate-title').textContent = title;
   document.querySelector('#first-coordinate-label').childNodes[0].textContent = labels[0];
   document.querySelector('#second-coordinate-label').childNodes[0].textContent = labels[1];
@@ -372,28 +505,29 @@ export const promptForCoordinates = (title, labels, options = {}) => new Promise
   const refresh = () => {
     if (!preview) return;
     preview.hidden = !options.preview;
-    preview.textContent = options.preview?.(Number(document.querySelector('#first-coordinate').value), Number(document.querySelector('#second-coordinate').value)) ?? '';
+    preview.textContent = options.preview?.(Number(firstInput.value), Number(secondInput.value)) ?? '';
   };
-  document.querySelector('#first-coordinate').oninput = refresh;
-  document.querySelector('#second-coordinate').oninput = refresh;
+  firstInput.oninput = refresh;
+  secondInput.oninput = refresh;
   refresh();
 
   let resolved = false;
-  form.onsubmit = (event) => {
+  const finish = (value) => {
     resolved = true;
+    firstInput.oninput = null;
+    secondInput.oninput = null;
+    firstInput.value = '';
+    secondInput.value = '';
+    resolve(value);
+  };
+  form.onsubmit = (event) => {
     // An empty number field reads as Number('') === 0, so dismissing this prompt
     // used to resolve [0, 0] — a legal zero-length move that passed the turn.
-    if (!submittedConfirm(event)) return resolve(null);
-    resolve([
-      Number(document.querySelector('#first-coordinate').value),
-      Number(document.querySelector('#second-coordinate').value),
-    ]);
+    if (!submittedConfirm(event)) return finish(null);
+    finish([Number(firstInput.value), Number(secondInput.value)]);
   };
   dialog.onclose = () => {
-    if (!resolved) {
-      resolved = true;
-      resolve(null);
-    }
+    if (!resolved) finish(null);
   };
   dialog.showModal();
 });
@@ -419,7 +553,7 @@ export const promptForTowDestination = (ships, victimName, options = {}) => new 
     : 'Aim the beam: pick a hull to slam the target into, or enter a destination. The tow spends your normal tractor pull — you choose the direction, not the distance.';
   document.querySelector('#tow-hull-label').textContent = options.destination ? "Aim at a ship’s position (optional)" : 'Ram a hull';
   hull.innerHTML = '<option value="">— use coordinates —</option>'
-    + ships.map((ship) => `<option value="${ship.id}">${ship.name} (${ship.x}, ${ship.y})</option>`).join('');
+    + ships.map((ship) => `<option value="${escapeHtml(ship.id)}">${escapeHtml(ship.name)} (${ship.x}, ${ship.y})</option>`).join('');
   xInput.value = options.destination?.x ?? '';
   yInput.value = options.destination?.y ?? '';
   const destination = () => hull.value ? ships.find((ship) => ship.id === hull.value)

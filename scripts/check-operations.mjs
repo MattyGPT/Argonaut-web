@@ -27,6 +27,11 @@ try {
   const bytes = () => page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), keys);
   const idle = () => page.waitForFunction(() => !window.__operationSnapshot().playback && window.__operationSnapshot().game?.phase !== 'computer');
   const confirm = () => page.locator('#confirm-dialog button[value="confirm"]').click();
+  const launchOperation = async () => {
+    await page.click('#new-game');
+    await page.click('[data-mode-card="operations-practice"]');
+    await page.click('#operation-start');
+  };
   const move = async (dx, dy) => {
     await page.locator('[data-command="move"]').click();
     await page.fill('#first-coordinate', String(dx));
@@ -69,7 +74,7 @@ try {
     await fixture(kind);
     const before = await snapshot();
     const saved = await bytes();
-    await page.click('#operation-start');
+    await launchOperation();
     await idle();
     assert.equal((await snapshot()).active, true);
     assert.equal(await page.locator('#new-game').isDisabled(), true);
@@ -92,7 +97,7 @@ try {
   const saved = await bytes();
   // Reproduce the reported mistake using real movement, then cancel without
   // consuming a turn. Keyboard and ship-menu rescue entry points share guidance.
-  await page.click('#operation-start');
+  await launchOperation();
   await move(45, -20);
   await move(33, 20);
   const beforeTow = (await snapshot()).game;
@@ -130,7 +135,7 @@ try {
   await page.click('[data-operation-action="return"]'); await confirm();
   assert.deepEqual(await bytes(), saved);
   results.push({ rescueTowGuidance: true, keyboardAndMenu: true, collisionAcknowledgement: true, cancelPreservesGame: true });
-  await page.click('#operation-start');
+  await launchOperation();
   if (output) await page.screenshot({ path: resolve(output, 'operation-opening.png'), fullPage: true });
   await move(45, -20);
   for (let step = 0; step < 18; step += 1) {

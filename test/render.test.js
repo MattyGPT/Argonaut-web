@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, getShip, isNeutral, sensorRange, spawnDrone, spawnEncounter } from '../game/state.js';
+import { createGame, effectiveFeatureRadius, getShip, isNeutral, sensorRange, solarFlareForTurn, spawnDrone, spawnEncounter } from '../game/state.js';
 import { createRng } from '../game/rng.js';
 import { actionAvailability, applyPlayerAction, launchDrones } from '../game/actions.js';
-import { commandReadiness, fanOutOffsets, journalCardsHtml, markerFanOptions, renderGame, reportFor, targetExplanation, targetGeometryKnown, terminalNarrative, updateSensorCard } from '../ui/render.js';
+import { commandReadiness, describeQueuedAction, fanOutOffsets, journalCardsHtml, markerFanOptions, queuedActionBarHtml, readinessHtml, renderGame, reportFor, targetExplanation, targetGeometryKnown, terminalNarrative, updateSensorCard } from '../ui/render.js';
+import { commandPriorities } from '../ui/command-priorities.js';
 import { createJournal } from '../ui/battle-journal.js';
 import { factionBadgeHtml, factionIdentity } from '../ui/faction-identity.js';
 import { createOperationGame } from '../game/operations.js';
@@ -215,7 +216,7 @@ test('compact console keeps every command and puts frequent commands before labe
   renderGame(game);
   const html = read('#console').innerHTML;
   const persistent = html.slice(0, html.indexOf('class="console-secondary"'));
-  for (const command of ['move', 'phasers', 'photons', 'spread', 'pass', 'autopilot']) {
+  for (const command of ['move', 'shields', 'phasers', 'photons', 'spread', 'disengage', 'pass', 'autopilot']) {
     assert.match(persistent, new RegExp(`data-command="${command}"`));
   }
   const all = [...html.matchAll(/data-command="([^"]+)"/g)].map((match) => match[1]);
@@ -223,13 +224,67 @@ test('compact console keeps every command and puts frequent commands before labe
   for (const command of ['computer', 'shields', 'tractor', 'scan', 'map', 'transport', 'radio', 'hyperspace', 'self-destruct', 'resign', 'rollcall', 'shots', 'statistics', 'fullmap', 'fleet', 'disengage']) {
     assert.ok(all.includes(command), `${command} remains reachable`);
   }
-  for (const label of ['Systems and commands', 'Reactor power', 'Helm and shield focus', 'Combat stance', 'Fleet orders']) {
+  for (const label of ['Systems and commands', 'Reactor power', 'Helm and shield focus', 'Combat stance']) {
     assert.ok(html.includes(`<summary>${label}</summary>`));
   }
+  assert.doesNotMatch(html, /<summary>Fleet orders<\/summary>/, 'single-button Fleet orders accordion removed');
   assert.match(html, /role="region" aria-label="Additional command controls" tabindex="0"/);
   elements.clear();
   renderGame(createGame({ seed: 'compact-classic' }));
   assert.doesNotMatch(read('#console').innerHTML, /<summary>(Reactor power|Helm and shield focus|Combat stance|Fleet orders)<\/summary>/);
+});
+
+test('console renders shield/crew meters, damaged-system pills, volley window pill, and keeps Engines disabled in place', () => {
+  elements.clear();
+  const base = createGame({ seed: 'console-upgrade', reimagined: true });
+  const flagship = base.ships.find((s) => s.id === base.playerShipId);
+  const game = {
+    ...base,
+    playerActed: { move: true, volley: false },
+    ships: base.ships.map((s) => (s.id === flagship.id
+      ? { ...s, shields: 90, crew: 120, systems: { ...s.systems, engines: 0, radio: 1 } }
+      : s)),
+  };
+  renderGame(game);
+  const html = read('#console').innerHTML;
+  assert.match(html, /status-meter-fill/);
+  assert.match(html, /90 \/ 200/);
+  assert.match(html, /120 \/ 200/);
+  assert.match(html, /class="dmg-pill out">Engines 0</);
+  assert.match(html, /class="dmg-pill hurt">Radio 1\/2</);
+  assert.match(html, /class="volley-window-pill">VOLLEY WINDOW</);
+  assert.match(html, /data-command="move" disabled[^>]*>Engines — spent/);
+});
+
+test('friendly ship menu strips hostile weapons and tabs Actions and Interior cleanly', () => {
+  elements.clear();
+  const game = createGame({ seed: 'friendly-menu', reimagined: true });
+  const actor = game.ships.find((s) => s.id === game.playerShipId);
+  const ally = game.ships.find((s) => s.faction === actor.faction && s.id !== actor.id && s.status === 'active' && s.className !== 'Starbase');
+  const near = { ...game, ships: game.ships.map((s) => (s.id === ally.id ? { ...s, x: actor.x + 6, y: actor.y } : s)) };
+  renderGame(near, { contextShipId: ally.id });
+  const html = read('#ship-menu').innerHTML;
+  assert.doesNotMatch(html, /data-ship-command="(phasers|photons|spread|ion)"/, 'hostile weapons stripped from friendly active ship menu');
+  assert.match(html, /data-menu-tab="actions" aria-selected="true"/);
+  assert.match(html, /data-menu-tab="interior" aria-selected="false"/);
+  assert.ok(html.indexOf('data-order=') < html.indexOf('data-ship-command='), 'standing orders lead before utility commands');
+  renderGame(near, { contextShipId: ally.id, shipMenuTab: 'interior' });
+  const interior = read('#ship-menu').innerHTML;
+  assert.match(interior, /data-menu-tab="interior" aria-selected="true"/);
+});
+
+test('roll call includes pure-presentation course status without mutating state', () => {
+  const game = createGame({ seed: 'rollcall-course', reimagined: true, realtime: true });
+  const actor = game.ships.find((s) => s.id === game.playerShipId);
+  const routed = {
+    ...game,
+    ships: game.ships.map((s) => (s.id === actor.id ? { ...s, dest: { x: 120, y: 110 }, facing: 45 } : s)),
+  };
+  const report = reportFor(routed, 'rollcall');
+  const ownLine = report.lines.find((line) => line.startsWith(actor.name));
+  assert.match(ownLine, /; course to 120, 110 \(hdg 45°\);/);
+  const baseLine = report.lines.find((line) => line.includes('Starbase'));
+  assert.match(baseLine, /; course stationary;/);
 });
 
 test('readiness distinguishes simulation cooldown, playback, and automatic conn without blocking paused commands', () => {
@@ -466,7 +521,7 @@ test('current arc previews use mapper knowledge and do not treat an old scan as 
   const base = createGame({ seed: 'arc-preview', reimagined: true });
   const game = { ...withPair(base, 'fed-flagship', { x: 10, y: 10 }, 'axis-flagship', { x: 16, y: 10, facing: 180 }), terrain: [], scanned: { 'axis-flagship': true } };
   const action = { type: 'phasers', targetId: 'axis-flagship' };
-  assert.match(targetExplanation(game, action).text, /Current arc preview: Fore; reported shields 60 at stardate 1\.0.*Motion can change/);
+  assert.match(targetExplanation(game, action).text, /Current arc preview: Fore; reported shields 65 at stardate 1\.0.*Motion can change/);
   const hidden = withPair(game, 'fed-flagship', {}, 'axis-flagship', { x: 300, y: 300, facing: 90 });
   assert.equal(targetGeometryKnown(hidden, getShip(hidden, action.targetId)), false);
   const explanation = targetExplanation(hidden, action);
@@ -1239,7 +1294,7 @@ test('a Federation menu offers helm and shield focus; an enemy menu reads arcs a
   elements.clear();
   renderGame(enemy, { contextShipId: 'axis-flagship' });
   const enemyMenu = read('#ship-menu').innerHTML;
-  assert.match(enemyMenu, /Shield arcs: F 60 · S 50 · A 40 · P 50 · heading 0°/, 'arc intel is readable');
+  assert.match(enemyMenu, /Shield arcs: F 65 · S 50 · A 35 · P 50 · heading 0°/, 'arc intel is readable');
   assert.ok(!/data-ship-facing/.test(enemyMenu), 'you cannot turn an enemy hull');
   assert.ok(!/data-ship-arc-focus/.test(enemyMenu), 'you cannot focus an enemy hull');
 });
@@ -1604,4 +1659,345 @@ test('rendered panels include direct hide buttons and the legend popover include
   elements.clear();
   renderGame(createGame({ seed: 'chrome-controls-classic', reimagined: false }));
   assert.equal(read('#toggle-objective').hidden, true);
+});
+
+test('replay mode announces locked state and clears stale live battle journal DOM without breaking live playback', () => {
+  elements.clear();
+  const game = createGame({ seed: 'replay-clear', reimagined: true });
+  const journal = createJournal('live-war');
+  journal.events.push({
+    battleId: 'live-war', eventId: 'live-war:e1', sequence: 1, simTime: 0,
+    kind: 'action', group: 'your-ship', command: 'phasers', actionId: 'a1',
+    actor: { name: 'Argo', faction: 'Federation' }, target: { name: 'Firebreather', faction: 'Axis' },
+    own: true, detail: 'confirmed', result: 'accepted',
+  });
+  renderGame(game, { journal });
+  assert.match(read('#command-log').innerHTML, /Argo/);
+
+  // Live playback lock (e.g. terminal events / trajectory) keeps the battle journal
+  // visible and announces resolving orders rather than replay mode.
+  assert.equal(commandReadiness(game, { playbackLocked: true }), 'Resolving orders — command unavailable.');
+  renderGame(game, { journal, playbackLocked: true });
+  assert.match(read('#command-log').innerHTML, /Argo/, 'live playback lock preserves the live battle journal');
+  assert.match(read('#console').innerHTML, /Resolving orders — command unavailable\./);
+
+  // Replay mode (replayMode: true, journal: null) announces replay lock and clears stale journal DOM.
+  assert.equal(commandReadiness(game, { playbackLocked: true, replayMode: true }), 'Watching replay — commands disabled.');
+  renderGame(game, { journal: null, commandHistory: [], playbackLocked: true, replayMode: true });
+  assert.equal(read('#command-log').innerHTML, '');
+  assert.equal(read('#battle-developments-log').innerHTML, '');
+  assert.equal(read('#fleet-journal-log').innerHTML, '');
+  assert.equal(read('#journal-log').innerHTML, '');
+  assert.equal(read('#command-history').hidden, true);
+  assert.match(read('#console').innerHTML, /Watching replay — commands disabled\./);
+  assert.doesNotMatch(read('#console').innerHTML, /data-spectator-action="skip-end"/);
+});
+
+test('Reimagined helm displays turnBudgetRemaining and disables turn buttons at 0° left while Classic stays untouched', () => {
+  elements.clear();
+  const base = withPair(createGame({ seed: 'render-helm-budget', reimagined: true }),
+    'fed-flagship', { x: 100, y: 100, facing: 0 }, 'fed-cruiser-1', { x: 104, y: 100, facing: 90 });
+  renderGame(base, { contextShipId: 'fed-cruiser-1' });
+  assert.match(read('#console').innerHTML, /Turn arc left: 120° \(120°\/stardate budget\)/);
+  assert.doesNotMatch(read('#console').innerHTML, /data-facing-turn="-45" disabled/);
+  assert.match(read('#ship-menu').innerHTML, /Helm — heading 90° · Turn arc left: 120° \(120°\/stardate budget\):/);
+  assert.doesNotMatch(read('#ship-menu').innerHTML, /turning is free/);
+
+  // After burning 45° on the flagship, 75° remains and buttons stay enabled.
+  const turned45 = applyPlayerAction(base, { type: 'facing', deltaDegrees: 45 }).game;
+  elements.clear();
+  renderGame(turned45);
+  assert.match(read('#console').innerHTML, /Turn arc left: 75°/);
+  assert.doesNotMatch(read('#console').innerHTML, /data-facing-turn="45" disabled/);
+
+  // Exhausting the 120° budget disables both ±45° buttons in both console and ship menu.
+  const spentOwn = applyPlayerAction(turned45, { type: 'facing', degrees: 120 }).game;
+  const spentWing = applyPlayerAction(spentOwn, { type: 'facing', shipId: 'fed-cruiser-1', degrees: 210 }).game;
+  elements.clear();
+  renderGame(spentWing, { contextShipId: 'fed-cruiser-1' });
+  assert.match(read('#console').innerHTML, /Turn arc left: 0°/);
+  assert.match(read('#console').innerHTML, /data-facing-turn="-45" disabled/);
+  assert.match(read('#console').innerHTML, /data-facing-turn="45" disabled/);
+  assert.match(read('#ship-menu').innerHTML, /Turn arc left: 0°/);
+  assert.match(read('#ship-menu').innerHTML, /data-ship-facing="-45" data-facing-ship="fed-cruiser-1" disabled/);
+  assert.match(read('#ship-menu').innerHTML, /data-ship-facing="45" data-facing-ship="fed-cruiser-1" disabled/);
+
+  // Classic stays untouched.
+  elements.clear();
+  renderGame(createGame({ seed: 'render-helm-budget-classic' }));
+  assert.doesNotMatch(read('#console').innerHTML, /Turn arc left/);
+});
+
+test('journalCardsHtml does not duplicate defeat text inside journal-summary', () => {
+  const html = journalCardsHtml([{
+    id: 'dev-1', sequence: 5, simTime: 1, summary: 'Firebreather surrendered.',
+    defeats: [{ kind: 'surrender', text: 'Firebreather surrendered.', friendlyLoss: false }],
+    lines: ['Firebreather surrendered.'],
+  }], 'development');
+  assert.match(html, /class="journal-defeat"/);
+  assert.doesNotMatch(html, /class="journal-summary"/);
+});
+
+test('observing eliminates per-button observing spam and offers Skip to war end', () => {
+  elements.clear();
+  const game = createGame({ seed: 'spectator-ui', reimagined: true });
+  game.resigned = true;
+  renderGame(game);
+  const html = read('#console').innerHTML;
+  const occurrences = html.match(/Observing — command unavailable\./g) ?? [];
+  assert.equal(occurrences.length, 1, 'readiness banner states Observing once instead of repeating on every button');
+  assert.match(html, /data-spectator-action="skip-end"/);
+  assert.match(html, /Skip to war end/);
+});
+
+test('commanding immobile Xanadu disables Engines with a clear starbase reason', () => {
+  elements.clear();
+  const game = createGame({ seed: 'xanadu-conn', reimagined: true });
+  game.playerShipId = 'xanadu';
+  renderGame(game);
+  const html = read('#console').innerHTML;
+  assert.match(html, /data-command="move" disabled/);
+  assert.match(html, /Xanadu is an immobile starbase\./);
+});
+
+test('Classic mode shows border coordinate ticks and real-time stardate uses simTime + 1', () => {
+  elements.clear();
+  renderGame(createGame({ seed: 'classic-ticks', reimagined: false }));
+  assert.equal(read('#map-coords').hidden, false);
+  assert.match(read('#map-coords').innerHTML, /coord-tick x/);
+  assert.match(read('#map-coords').innerHTML, /100/);
+
+  elements.clear();
+  const rt = createGame({ seed: 'rt-clock', reimagined: true, realtime: true, scenario: 'defend-xanadu' });
+  rt.simTime = 1.4;
+  renderGame(rt);
+  assert.equal(read('#map-coords').hidden, true);
+  assert.equal(read('#turn-readout').textContent, 'Stardate 2.4');
+  assert.match(read('#command-priorities').innerHTML, /Current stardate 2\.4\./);
+  assert.match(read('#report').innerHTML, /Now stardate 2\.4\./);
+  assert.equal(reportFor(rt, 'rollcall').title, 'Roll call, Stardate 2.4');
+  assert.equal(reportFor(rt, 'fleet').title, 'Fleet orders, Stardate 2.4');
+});
+
+test('console, report, and log escape HTML special characters safely', () => {
+  elements.clear();
+  const game = createGame({ seed: 'xss-check', reimagined: true });
+  getShip(game, 'fed-flagship').name = 'Argo <script>alert(1)</script>';
+  renderGame(game, {
+    report: { title: '<b>Report</b>', lines: ['<img src=x onerror=1>'] },
+    entries: ['<script>boom()</script>'],
+  });
+  assert.doesNotMatch(read('#console').innerHTML, /<script>/);
+  assert.match(read('#console').innerHTML, /&lt;script&gt;/);
+  assert.doesNotMatch(read('#report').innerHTML, /<b>Report<\/b>|<img /);
+  assert.doesNotMatch(read('#log').innerHTML, /<script>boom/);
+});
+
+test('Reimagined console mounts persistent flagship mini-schematic and Fleet Command trigger, while Classic omits both', () => {
+  elements.clear();
+  const reimagined = createGame({ seed: 'mini-schem-reim', reimagined: true });
+  renderGame(reimagined, { shipArt: 'sprites', fleetDrawerOpen: false });
+  const consoleReim = read('#console').innerHTML;
+  assert.match(consoleReim, /class="flagship-mini-schematic"/);
+  assert.match(consoleReim, /data-console-key="flagship-mini-schematic"/);
+  assert.match(consoleReim, /data-diagram-arc="fore"/);
+  assert.match(consoleReim, /data-pip="SHD"/);
+  assert.match(consoleReim, /data-pip="RCT"/);
+  assert.match(consoleReim, /data-fleet-drawer-toggle/);
+  assert.match(consoleReim, /aria-expanded="false"/);
+
+  elements.clear();
+  renderGame(reimagined, { shipArt: 'sprites', fleetDrawerOpen: true });
+  assert.match(read('#console').innerHTML, /data-fleet-drawer-toggle[^>]*aria-expanded="true"/);
+
+  elements.clear();
+  renderGame(createGame({ seed: 'mini-schem-classic', reimagined: false }));
+  const consoleClassic = read('#console').innerHTML;
+  assert.doesNotMatch(consoleClassic, /flagship-mini-schematic/);
+  assert.doesNotMatch(consoleClassic, /data-fleet-drawer-toggle/);
+});
+
+test('relay terrain nodes mount terrain-material art when textured and omit it in simple terrain mode', () => {
+  elements.clear();
+  const game = createGame({ seed: 'relay-art-check', reimagined: true });
+  const relay = game.terrain.find((feature) => feature.type === 'relay');
+  assert.ok(relay, 'Reimagined war includes a relay node');
+  const cam = { cx: relay.x, cy: relay.y, zoom: 2, follow: false };
+  renderGame({ ...game, held: { [relay.id]: 'Federation' } }, { camera: cam, terrainArt: 'textured' });
+  const fieldTextured = read('#map-field').innerHTML;
+  assert.match(fieldTextured, /class="terrain relay Federation"[^>]*><span class="terrain-material"/);
+
+  elements.clear();
+  renderGame({ ...game, held: { [relay.id]: 'Federation' } }, { camera: cam, terrainArt: 'simple' });
+  const fieldSimple = read('#map-field').innerHTML;
+  assert.match(fieldSimple, /class="terrain relay Federation"[^>]*><\/div>/);
+});
+
+test('Reimagined console wires Stream 4 sensor ping, silent stance, auto-surplus, and drone wing modes while Classic omits all', () => {
+  elements.clear();
+  const base = createGame({ seed: 's4-console', reimagined: true });
+  renderGame(base);
+  const html = read('#console').innerHTML;
+  assert.match(html, /data-command="sensor-ping"/);
+  assert.match(html, /data-stance="silent"/);
+  assert.match(html, /data-power-surplus="fleet"/);
+  assert.doesNotMatch(html, /data-console-key="sensor-ping-active"/);
+
+  // Active sensor ping lights the pulsing bearing-broadcast banner.
+  const pinged = applyPlayerAction(base, { type: 'sensor-ping' }).game;
+  elements.clear();
+  renderGame(pinged);
+  const pingHtml = read('#console').innerHTML;
+  assert.match(pingHtml, /data-console-key="sensor-ping-active"/);
+  assert.match(pingHtml, /bearing broadcast/i);
+  assert.match(read('#map-field').innerHTML, /ping-active/);
+
+  // Carrier with launched drones renders Screen | Harass | Scout wing controls.
+  const carrier = base.ships.find((s) => s.faction === 'Federation' && s.className === 'Carrier');
+  assert.ok(carrier, 'Reimagined Federation roster includes a carrier');
+  const launched = applyPlayerAction({ ...base, playerShipId: carrier.id }, { type: 'launch' }).game;
+  elements.clear();
+  renderGame(launched);
+  const carrierConsole = read('#console').innerHTML;
+  assert.match(carrierConsole, /data-drone-mode="screen"/);
+  assert.match(carrierConsole, /data-drone-mode="harass"/);
+  assert.match(carrierConsole, /data-drone-mode="scout"/);
+
+  // Classic omits every Stream 4 control.
+  elements.clear();
+  renderGame(createGame({ seed: 's4-classic', reimagined: false }));
+  const classicHtml = read('#console').innerHTML;
+  assert.doesNotMatch(classicHtml, /data-command="sensor-ping"/);
+  assert.doesNotMatch(classicHtml, /data-stance="silent"/);
+  assert.doesNotMatch(classicHtml, /data-power-surplus/);
+  assert.doesNotMatch(classicHtml, /data-drone-mode/);
+});
+
+test('Reimagined ship menu and sensor card expose tractor slingshot, new standing orders, and builder-keyed faction trait pills', () => {
+  const base = withPair(createGame({ seed: 's4-menu-traits', reimagined: true }),
+    'fed-flagship', { x: 100, y: 100 }, 'fed-cruiser-1', { x: 112, y: 100 });
+  const game = {
+    ...base,
+    ships: base.ships.map((ship) => (ship.id === 'fed-cruiser-1'
+      ? { ...ship, originFaction: 'Axis', prize: { from: 'Axis', turn: 2, byFaction: 'Federation' } }
+      : ship)),
+  };
+
+  elements.clear();
+  renderGame(game, { contextShipId: 'fed-cruiser-1' });
+  const menu = read('#ship-menu').innerHTML;
+  assert.match(menu, /data-ship-command="tow-start" data-ship-slingshot="true"/, 'operational friendly hull offers Tractor slingshot');
+  assert.match(menu, /data-order="relay"/, 'offers Hold relay standing order');
+  assert.match(menu, /data-order="rally"/, 'offers Rally standing order');
+  assert.match(menu, /data-order="rescue"/, 'offers Rescue standing order');
+  assert.match(menu, /data-order="recover"/, 'offers Recover prize standing order');
+  assert.match(menu, /data-ship-stance="silent"/, 'offers Silent running stance');
+  assert.match(menu, /Overdrive Thrusters/, 'captured Axis prize displays builder trait');
+  assert.match(menu, /Captured Axis hull/, 'captured prize displays origin note');
+  assert.match(menu, /150°\/stardate budget/, 'helm budget honors builder turn rate');
+
+  elements.clear();
+  renderGame(game, { hoverShipId: 'fed-cruiser-1' });
+  const card = read('#sensor-card').innerHTML;
+  assert.match(card, /Overdrive Thrusters/, 'sensor card shows faction signature hardware pill');
+  assert.match(card, /Captured Axis hull/, 'sensor card notes captured origin faction');
+});
+
+test('Real-time dual cooldown separates utility lane from weapons and renders queued follow-up pill', () => {
+  const base = withFlagship(createGame({ seed: 's5-rt-dual', reimagined: true, realtime: true }), { shields: 100 });
+  const afterShields = applyPlayerAction(base, { type: 'shields' }).game;
+  assert.equal(afterShields.utilityReadyAt[base.playerShipId], 0.5, 'utility action uses 0.5-sd lane');
+  assert.equal(afterShields.readyAt?.[base.playerShipId] ?? 0, 0, 'weapon lane remains ready');
+
+  elements.clear();
+  renderGame(afterShields);
+  const consoleHtml = read('#console').innerHTML;
+  assert.match(consoleHtml, /Utility cycle: 0\.5 stardates remaining/, 'readiness reports active utility cooldown');
+  assert.match(consoleHtml, /utility-track/, 'readiness renders dedicated utility cooldown meter');
+  assert.match(consoleHtml, /data-command="shields" disabled/, 'shields disables while utility lane cools');
+  assert.match(consoleHtml, /data-queue-command="shields"/, 'shields exposes inline Queue button while cooling');
+  assert.match(consoleHtml, /data-command="phasers" (?!disabled)/, 'phasers stays ready on independent weapon lane');
+
+  const queued = applyPlayerAction(afterShields, {
+    type: 'queue-action',
+    queued: { type: 'phasers', targetId: 'axis-flagship' },
+  }).game;
+  assert.match(describeQueuedAction(queued, queued.queuedAction), /Phasers → /);
+  elements.clear();
+  renderGame(queued);
+  const queuedConsole = read('#console').innerHTML;
+  assert.match(queuedConsole, /id="queued-action-bar"/);
+  assert.match(queuedConsole, /Queued:/);
+  assert.match(queuedConsole, /data-command="clear-queue"/);
+  assert.equal(queuedActionBarHtml(createGame({ seed: 's5-classic-no-q' })), '', 'Classic renders no queue bar');
+  assert.match(readinessHtml(afterShields), /utility-track/);
+  assert.match(commandReadiness(afterShields), /Utility cycle: 0\.5 stardates remaining/);
+});
+
+test('Volatile Space renders Solar Flare warning/active banners, mode badge, and expanded ion storm radius', () => {
+  const base = createGame({ seed: 's5-volatile-ui', reimagined: true, volatileSpace: true });
+  const storm = { id: 'ion-test', type: 'ion-storm', x: 100, y: 100, radius: 20 };
+  const flareTurn = base.solarFlare.nextTurn;
+  const warnTurn = Math.max(1, flareTurn - 2);
+  const warningGame = {
+    ...base,
+    turn: warnTurn,
+    terrain: [storm],
+    solarFlare: solarFlareForTurn(base.seed, warnTurn),
+  };
+  elements.clear();
+  renderGame(warningGame);
+  assert.match(read('#mode-readout').textContent, /VOLATILE/);
+  assert.equal(read('#solar-flare-banner').hidden, false);
+  assert.match(read('#solar-flare-banner').textContent, /SOLAR FLARE IN \d+ SD/i);
+  assert.ok(commandPriorities(warningGame).notices.some((n) => n.id === 'solar-flare-warning'));
+
+  const activeGame = {
+    ...warningGame,
+    turn: flareTurn,
+    solarFlare: solarFlareForTurn(base.seed, flareTurn),
+  };
+  const expectedRadius = effectiveFeatureRadius(activeGame, storm);
+  assert.ok(expectedRadius > storm.radius, 'active solar flare expands ion storm radius');
+  elements.clear();
+  renderGame(activeGame);
+  assert.match(read('#solar-flare-banner').textContent, /SOLAR FLARE ACTIVE/i);
+  assert.match(read('#map-field').innerHTML, /class="terrain ion-storm flare-surged"/);
+  const expectedDiameter = `${(2 * expectedRadius / activeGame.gridSize) * 100}%`;
+  assert.ok(read('#map-field').innerHTML.includes(`--d:${expectedDiameter}`), 'map draws flare-expanded ion storm diameter');
+  assert.match(read('#minimap').innerHTML, /mini-terrain ion-storm flare-surged/);
+  assert.ok(commandPriorities(activeGame).notices.some((n) => n.id === 'solar-flare-active'));
+});
+
+test('Stream 5 scenarios surface Prize War, Relay Dominance, and Hunt intercept/recorder progress cleanly', () => {
+  const prizeGame = createGame({ seed: 's5-prize-ui', reimagined: true, scenario: 'prize-war' });
+  elements.clear();
+  renderGame(prizeGame);
+  assert.equal(read('#mode-readout').textContent, 'REIMAGINED · PRIZE WAR');
+  assert.match(commandPriorities(prizeGame).objective, /Prize War/i);
+  assert.match(read('#report').innerHTML, /Prize War/i);
+
+  const relayGame = {
+    ...createGame({ seed: 's5-relay-ui', reimagined: true, scenario: 'relay-dominance' }),
+    relayControl: { Federation: 7, Axis: 3, Bloc: 0, Cabal: 0 },
+  };
+  elements.clear();
+  renderGame(relayGame);
+  assert.equal(read('#mode-readout').textContent, 'REIMAGINED · RELAY DOMINANCE');
+  assert.match(commandPriorities(relayGame).objective, /7\/25 CP/);
+  assert.match(read('#report').innerHTML, /Relay Dominance/i);
+
+  const huntBase = createGame({ seed: 's5-hunt-ui', reimagined: true, scenario: 'hunt-the-vendetta' });
+  const huntClueTurn = { ...huntBase, turn: 6 };
+  const cluePriorities = commandPriorities(huntClueTurn);
+  assert.ok(cluePriorities.notices.some((n) => n.id === 'hunt-clue'), 'radio intercept clue surfaces while hunting');
+
+  const huntWithRecorder = {
+    ...huntBase,
+    turn: 6,
+    ships: huntBase.ships.map((s) => (s.id === huntBase.objectiveShipId ? { ...s, status: 'destroyed', shields: 0, crew: 0 } : s)),
+  };
+  const priorities = commandPriorities(huntWithRecorder);
+  assert.match(priorities.objective, /Flight recorder/i);
+  assert.ok(priorities.notices.some((n) => n.id === 'flight-recorder'));
 });

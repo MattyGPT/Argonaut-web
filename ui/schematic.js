@@ -25,9 +25,11 @@
 import { ARCS, POWER, POWER_SINKS } from '../game/constants.js';
 import {
   arcCapacities, arcFocusOf, arcsOf, crewCapacity, hasArcs, isDrone,
-  powerAllocation, powerEffect, reactorOutput, scarsOf, stanceOf, systemUnits, templateSystems,
+  powerAllocation, powerEffect, reactorOutput, scarsOf, shieldCapacity,
+  stanceOf, systemUnits, templateSystems,
 } from '../game/state.js';
 import { scarArcTally, scarCauseWord, scarSummary } from './scarring.js';
+import { factionIdentity } from './faction-identity.js';
 import { snapshotKnowledge } from '../game/battle-records.js';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -35,6 +37,67 @@ const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => 
 }[char]));
 
 const titleCase = (value) => String(value ?? '').replace(/(^|[-\s])(\w)/g, (_, before, letter) => before + letter.toUpperCase());
+
+const SPRITE_SLUGS = Object.freeze({
+  'Battle cruiser': 'battle-cruiser',
+  Cruiser: 'cruiser',
+  Scout: 'scout',
+  Interceptor: 'interceptor',
+  Artillery: 'artillery',
+  Carrier: 'carrier',
+  Starbase: 'starbase',
+  Drone: 'drone',
+  Merchant: 'merchant',
+});
+
+const FACTION_SPRITE_DIRS = new Set(['federation', 'axis', 'bloc', 'cabal']);
+
+/** Resolve the shipped sprite path for a hull, or null when letters/Classic applies. */
+const hullSpritePath = (ship, { shipArt, classic = false, reimagined = true } = {}) => {
+  if (!ship || classic || !reimagined || shipArt === 'letters') return null;
+  const slug = SPRITE_SLUGS[ship.className];
+  if (!slug) return null;
+  if (slug === 'merchant') return 'assets/sprites/neutral/merchant.png';
+  if (slug === 'starbase') return 'assets/sprites/federation/starbase.png';
+  const dir = String(ship.faction ?? '').toLowerCase();
+  if (!FACTION_SPRITE_DIRS.has(dir)) return null;
+  return `assets/sprites/${dir}/${slug}.png`;
+};
+
+/**
+ * SVG quadrant spans with Fore at 12 o'clock (-90 deg), Starboard at 3 o'clock (0 deg),
+ * Aft at 6 o'clock (90 deg), and Port at 9 o'clock (180 deg) — matching naval/starship
+ * bridge schematics where the center hull sprite is rotated -90 deg (bow up).
+ */
+const QUADRANT_ANGLES = Object.freeze({
+  fore: Object.freeze({ start: -130, end: -50, mid: -90, code: 'F' }),
+  starboard: Object.freeze({ start: -40, end: 40, mid: 0, code: 'S' }),
+  aft: Object.freeze({ start: 50, end: 130, mid: 90, code: 'A' }),
+  port: Object.freeze({ start: 140, end: 220, mid: 180, code: 'P' }),
+});
+
+const polar = (cx, cy, r, deg) => {
+  const rad = (deg * Math.PI) / 180;
+  return {
+    x: Number((cx + Math.cos(rad) * r).toFixed(2)),
+    y: Number((cy + Math.sin(rad) * r).toFixed(2)),
+  };
+};
+
+const arcPath = (cx, cy, r, startDeg, endDeg) => {
+  const start = polar(cx, cy, r, startDeg);
+  const end = polar(cx, cy, r, endDeg);
+  const large = Math.abs(endDeg - startDeg) > 180 ? 1 : 0;
+  return `M ${start.x} ${start.y} A ${r} ${r} 0 ${large} 1 ${end.x} ${end.y}`;
+};
+
+const shieldColor = (ratio, focused = false) => {
+  if (ratio <= 0) return '#ff5d5d';
+  if (focused) return '#7ce7ff';
+  if (ratio >= 0.55) return '#5fd4ff';
+  if (ratio >= 0.25) return '#f5b841';
+  return '#ff6b5d';
+};
 
 /**
  * Whether the interior of this hull may be shown at all. Mirrors the journal's
@@ -49,6 +112,119 @@ export const schematicKnown = (game, ship) => {
   const seen = knowledge.target;
   if (!seen) return false;
   return Boolean(seen.own || seen.friendly || seen.scanned || (seen.visible && knowledge.radioIntegrity > 0 && seen.radioContact));
+};
+
+/**
+ * Pure radial SVG shield diagram builder used by both the full hull schematic
+ * and the compact flagship mini-schematic / fleet drawer badges.
+ */
+export const radialShieldSvg = (ship, {
+  game = null,
+  size = 120,
+  compact = false,
+  shipArt = 'sprites',
+  classic = false,
+  arcFocus = undefined,
+  showLabels = !compact,
+  showCenter = true,
+} = {}) => {
+  if (!ship) return '';
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = compact ? size * 0.37 : size * 0.36;
+  const strokeWidth = compact ? Math.max(3, size * 0.085) : 7.5;
+  const reimagined = game ? Boolean(game.reimagined) : (!classic && Boolean(ship.arcs));
+  const useArcs = game ? hasArcs(game, ship) : (!classic && !isDrone(ship) && Boolean(ship.arcs && typeof ship.arcs === 'object'));
+
+  const scarMap = new Map(scarArcTally(ship).map((entry) => [entry.arc, entry.weight]));
+  const name = ship.name ?? ship.id ?? 'Hull';
+  const faction = factionIdentity(ship.faction);
+  const spriteSrc = !compact && showCenter ? hullSpritePath(ship, { shipArt, classic, reimagined }) : null;
+
+  let ringMarkup = '';
+  let ariaParts = [];
+
+  if (useArcs) {
+    const live = (game ? arcsOf(game, ship) : ship.arcs) ?? {};
+    const capacity = arcCapacities(ship) ?? {};
+    const focus = arcFocus !== undefined ? arcFocus : (game ? arcFocusOf(game, ship) : null);
+
+    const segments = ARCS.map((arc) => {
+      const span = QUADRANT_ANGLES[arc];
+      const held = Math.max(0, Number(live[arc]) || 0);
+      const total = Math.max(0, Number(capacity[arc]) || 0);
+      const ratio = total > 0 ? Math.max(0, Math.min(1, held / total)) : 0;
+      const focused = focus === arc;
+      const breached = held <= 0;
+      const d = arcPath(cx, cy, r, span.start, span.end);
+      const color = shieldColor(ratio, focused);
+      const opacity = breached ? 0.88 : Number((0.28 + 0.72 * ratio).toFixed(2));
+      const track = `<path class="schematic-arc-track" d="${d}" fill="none" stroke="rgba(140, 178, 201, 0.16)" stroke-width="${strokeWidth}" stroke-linecap="round" />`;
+      const active = `<path class="schematic-arc-path arc-${arc}${focused ? ' focused' : ''}${breached ? ' breached' : ''}" data-diagram-arc="${arc}" data-arc-ratio="${ratio.toFixed(2)}"${focused ? ' data-diagram-focused="true"' : ''}${breached ? ' data-diagram-breached="true"' : ''} d="${d}" fill="none" stroke="${color}" stroke-opacity="${opacity}" stroke-width="${focused ? strokeWidth + 1.2 : strokeWidth}" stroke-linecap="${breached ? 'butt' : 'round'}"${breached ? ` stroke-dasharray="${compact ? '2.5 2.5' : '4 4'}"` : ''} />`;
+      const focusRing = focused
+        ? `<path class="schematic-arc-focus-ring" data-diagram-focus="${arc}" d="${arcPath(cx, cy, r + (compact ? 4 : 6.5), span.start + 4, span.end - 4)}" fill="none" stroke="#7ce7ff" stroke-width="${compact ? 1.4 : 2}" stroke-linecap="round" opacity="0.92" />`
+        : '';
+
+      const weight = scarMap.get(arc) ?? 0;
+      let scarsSvg = '';
+      if (weight > 0) {
+        const tickCount = Math.min(3, Math.ceil(weight / 3));
+        const innerR = r - strokeWidth * 0.9;
+        const outerR = r - strokeWidth * 0.25;
+        const step = tickCount === 1 ? 0 : 18;
+        const baseOffset = -((tickCount - 1) * step) / 2;
+        scarsSvg = Array.from({ length: tickCount }, (_, idx) => {
+          const deg = span.mid + baseOffset + idx * step;
+          const p1 = polar(cx, cy, innerR, deg);
+          const p2 = polar(cx, cy, outerR, deg);
+          return `<line class="schematic-scar-tick" data-scar-arc="${arc}" x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#ff9d5c" stroke-width="${compact ? 1.2 : 1.8}" stroke-linecap="round" opacity="0.88" />`;
+        }).join('');
+      }
+
+      let labelSvg = '';
+      if (showLabels) {
+        const lp = polar(cx, cy, r + 13, span.mid);
+        labelSvg = `<text class="schematic-arc-code${focused ? ' focused' : ''}${breached ? ' breached' : ''}" x="${lp.x}" y="${lp.y + 3}" text-anchor="middle" font-size="9" aria-hidden="true">${span.code}</text>`;
+      }
+
+      ariaParts.push(`${titleCase(arc)} ${held} of ${total}${focused ? ' reinforced' : ''}${breached ? ' breached' : ''}`);
+      return `${track}${active}${focusRing}${scarsSvg}${labelSvg}`;
+    });
+    ringMarkup = segments.join('');
+  } else {
+    const total = Math.max(0, Number(shieldCapacity(ship)) || 0);
+    const held = Math.max(0, Number(ship.shields) || 0);
+    const ratio = total > 0 ? Math.max(0, Math.min(1, held / total)) : 0;
+    const breached = held <= 0;
+    const color = shieldColor(ratio, false);
+    const opacity = breached ? 0.85 : Number((0.28 + 0.72 * ratio).toFixed(2));
+    ringMarkup = `<circle class="schematic-arc-track" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(140, 178, 201, 0.16)" stroke-width="${strokeWidth}" />`
+      + `<circle class="schematic-arc-path single-pool${breached ? ' breached' : ''}" data-diagram-pool="single" data-arc-ratio="${ratio.toFixed(2)}" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-opacity="${opacity}" stroke-width="${strokeWidth}"${breached ? ` stroke-dasharray="${compact ? '3 3' : '5 4'}"` : ''} />`;
+    ariaParts.push(`Shield pool ${held} of ${total}${breached ? ' depleted' : ''}`);
+  }
+
+  let centerMarkup = '';
+  if (showCenter) {
+    if (spriteSrc) {
+      const box = Math.round(size * 0.42);
+      const offset = Number(((size - box) / 2).toFixed(2));
+      const rotate = ship.className === 'Starbase' ? '' : ` transform="rotate(-90 ${cx} ${cy})"`;
+      centerMarkup = `<image class="schematic-hull-sprite" href="${escapeHtml(spriteSrc)}" x="${offset}" y="${offset}" width="${box}" height="${box}"${rotate} preserveAspectRatio="xMidYMid meet" />`;
+    } else if (compact) {
+      const total = Math.max(0, Number(shieldCapacity(ship)) || 0);
+      const pct = total > 0 ? Math.round((Math.max(0, Number(ship.shields) || 0) / total) * 100) : 0;
+      centerMarkup = `<text class="schematic-center-pct" x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-size="${size <= 32 ? 8 : 11}" fill="currentColor" aria-hidden="true">${pct}%</text>`;
+    } else {
+      const symbolScale = Number((size / 54).toFixed(2));
+      const tx = Number((cx - 6 * symbolScale).toFixed(2));
+      const ty = Number((cy - 6 * symbolScale).toFixed(2));
+      const hollow = faction.shape.startsWith('hollow');
+      centerMarkup = `<g class="schematic-hull-symbol" data-faction="${escapeHtml(faction.label)}" transform="translate(${tx} ${ty}) scale(${symbolScale})" aria-hidden="true"><path d="${faction.path}" fill="${hollow ? 'none' : faction.color}" stroke="${faction.color}" stroke-width="${hollow ? '1.6' : '0.7'}" /></g>`;
+    }
+  }
+
+  const ariaLabel = `Shield diagram for ${name}: ${ariaParts.join(', ')}`;
+  return `<svg class="schematic-radial-svg${compact ? ' compact' : ''}" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${escapeHtml(ariaLabel)}">${ringMarkup}${centerMarkup}</svg>`;
 };
 
 const bar = (label, value, capacity, key) => {
@@ -69,6 +245,14 @@ const bar = (label, value, capacity, key) => {
 const unitBlocks = (surviving, installed, label) => {
   const blocks = Array.from({ length: Math.max(0, installed) }, (_, index) => `<i class="${index < surviving ? 'on' : ''}"></i>`).join('');
   return `<span class="schematic-units" role="img" aria-label="${escapeHtml(label)} ${surviving} of ${installed} units intact">${blocks}</span>`;
+};
+
+const diagramSection = (game, ship, view = {}) => {
+  const classic = Boolean(view.classic || !game?.reimagined);
+  const shipArt = view.shipArt ?? (classic ? 'letters' : 'sprites');
+  return `<div class="schematic-diagram" data-console-key="diagram">
+    ${radialShieldSvg(ship, { game, size: 120, compact: false, shipArt, classic })}
+  </div>`;
 };
 
 const arcSection = (game, ship) => {
@@ -142,20 +326,8 @@ const crewSection = (game, ship) => {
  * The frame's battle scarring (P3) — the word equivalent of the decals the map
  * paints on the hull, and the only place a player can read their OWN scarring in
  * detail, since the sensor card covers every hull but the command ship.
- *
- * One row per flank that was reached, heaviest first, naming what kind of fire
- * did it. `Unaimed` is a real category rather than a missing one: ion bursts,
- * spread splash on a secondary hull and rams all reach the frame without
- * favouring a side, and pretending otherwise would be a claim the record does not
- * support. A clean frame says so plainly and claims nothing beyond that — a hull
- * can have absorbed strikes the shields soaked whole, or have had its marks worked
- * out at a dockyard, so "never hit" would be a fabrication either way.
  */
 const frameSection = (game, ship) => {
-  // A hull with no mark list at all — a Classic hull, or one restored from a save
-  // written before the field existed and not yet migrated — has no record to
-  // report. Saying "no battle scarring" about it would imply a record that is
-  // empty when in truth there is none, so the section is simply absent.
   if (!Array.isArray(ship?.scars)) return '';
   const tally = scarArcTally(ship);
   if (!tally.length) {
@@ -176,8 +348,6 @@ const frameSection = (game, ship) => {
 };
 
 const reactorSection = (game, ship) => {
-  // Reactor distribution is a Reimagined rule; a Classic hull has no sink bars to
-  // draw, and drawing empty ones would imply a system it does not have.
   if (!game?.reimagined) {
     return `<div class="schematic-group" data-console-key="reactor">
       <span class="schematic-legend">Reactor</span>
@@ -206,10 +376,11 @@ const reactorSection = (game, ship) => {
 };
 
 /**
- * The full interior panel for one hull. Returns an empty string when there is
- * nothing to draw, so callers can concatenate it unconditionally.
+ * The full interior panel for one hull, with the 4-quadrant SVG radial shield
+ * diagram rendered above the accessible bar/unit rows. Returns an empty string
+ * when there is nothing to draw, so callers can concatenate it unconditionally.
  */
-export const schematicHtml = (game, ship) => {
+export const schematicHtml = (game, ship, view = {}) => {
   if (!game || !ship) return '';
   const name = escapeHtml(ship.name ?? ship.id ?? 'Hull');
   const status = escapeHtml(titleCase(ship.status ?? 'active'));
@@ -224,10 +395,95 @@ export const schematicHtml = (game, ship) => {
 
   return `<section class="schematic" data-console-key="schematic" data-known="true" aria-label="Interior readout for ${name}">
     <h4 class="schematic-title">Interior &mdash; ${name} <span class="schematic-title-note">${escapeHtml(ship.className ?? '')}${stance ? ` &middot; ${stance}` : ''} &middot; ${status}</span></h4>
+    ${diagramSection(game, ship, view)}
     ${arcSection(game, ship)}
     ${systemSection(game, ship)}
     ${crewSection(game, ship)}
     ${frameSection(game, ship)}
     ${reactorSection(game, ship)}
   </section>`;
+};
+
+/** Backwards-compatible alias for callers importing `renderHullSchematic`. */
+export const renderHullSchematic = schematicHtml;
+
+const subsystemPipStatus = (surviving, installed, { shieldMode = false } = {}) => {
+  if (installed <= 0) return 'na';
+  if (surviving <= 0) return 'down';
+  if (shieldMode) {
+    const ratio = surviving / installed;
+    if (ratio < 0.25) return 'down';
+    if (ratio < 0.55) return 'warn';
+    return 'ok';
+  }
+  return surviving < installed ? 'warn' : 'ok';
+};
+
+/**
+ * Compact, self-contained HTML/SVG flagship widget showing the 4-arc radial
+ * shield ring plus tiny subsystem health pips (`SHD/WPN/ENG/SEN/RCT/TRK/RAD`)
+ * designed to mount permanently inside `#console`.
+ */
+export const renderFlagshipMiniSchematic = (ship, view = {}) => {
+  if (!ship) return '';
+  const game = view?.game ?? null;
+  const classic = Boolean(view?.classic || (game && !game.reimagined));
+  const nominal = templateSystems(ship) ?? ship.systems ?? {};
+
+  const sumGroup = (names) => {
+    let surviving = 0;
+    let installed = 0;
+    for (const key of names) {
+      if (!(key in nominal) && !(key in (ship.systems ?? {}))) continue;
+      installed += Math.max(0, Number(nominal[key]) || 0);
+      surviving += systemUnits(ship, key);
+    }
+    return { surviving, installed };
+  };
+
+  const shdCap = Math.max(0, Number(shieldCapacity(ship)) || 0);
+  const shdVal = Math.max(0, Number(ship.shields) || 0);
+  const wpn = sumGroup(['phasers', 'photons', 'spread', 'ion']);
+  const eng = sumGroup(['engines']);
+  const sen = sumGroup(['scanner', 'mapper']);
+  const rct = !classic && ('reactor' in nominal || 'reactor' in (ship.systems ?? {}))
+    ? sumGroup(['reactor'])
+    : { surviving: 0, installed: 0 };
+  const trk = sumGroup(['tractor']);
+  const rad = sumGroup(['radio']);
+
+  const pips = [
+    { code: 'SHD', label: 'Shields', surviving: shdVal, installed: shdCap, shieldMode: true },
+    { code: 'WPN', label: 'Weapons', ...wpn },
+    { code: 'ENG', label: 'Engines', ...eng },
+    { code: 'SEN', label: 'Sensors', ...sen },
+    { code: 'RCT', label: 'Reactor', ...rct },
+    { code: 'TRK', label: 'Tractor', ...trk },
+    { code: 'RAD', label: 'Radio', ...rad },
+  ].map((pip) => {
+    const status = subsystemPipStatus(pip.surviving, pip.installed, { shieldMode: pip.shieldMode });
+    const detail = status === 'na'
+      ? `${pip.label}: not fitted`
+      : pip.shieldMode
+        ? `${pip.label}: ${pip.surviving} of ${pip.installed}`
+        : `${pip.label}: ${pip.surviving} of ${pip.installed} units intact${status === 'down' ? ', offline' : status === 'warn' ? ', damaged' : ''}`;
+    return `<span class="mini-pip status-${status}" data-pip="${pip.code}" data-pip-status="${status}" title="${escapeHtml(detail)}" role="img" aria-label="${escapeHtml(detail)}"><span class="mini-pip-code">${pip.code}</span><span class="mini-pip-dot" aria-hidden="true"></span></span>`;
+  }).join('');
+
+  const ring = radialShieldSvg(ship, {
+    game,
+    size: 64,
+    compact: true,
+    classic,
+    shipArt: view?.shipArt ?? 'sprites',
+    arcFocus: view?.arcFocus,
+    showLabels: false,
+    showCenter: true,
+  });
+
+  const name = escapeHtml(ship.name ?? ship.id ?? 'Flagship');
+  return `<div class="flagship-mini-schematic" data-console-key="flagship-mini-schematic" data-ship-id="${escapeHtml(ship.id ?? '')}" role="group" aria-label="Flagship status schematic for ${name}">
+    <div class="flagship-mini-ring">${ring}</div>
+    <div class="flagship-mini-pips" aria-label="Subsystem health pips">${pips}</div>
+  </div>`;
 };

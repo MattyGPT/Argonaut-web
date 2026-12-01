@@ -1116,7 +1116,7 @@ test('a withdraw order runs for Xanadu', () => {
   assert.equal(action.dy, 0);
 });
 
-test('a withdrawing ship still shoots at what is already in range', () => {
+test('a withdrawing ship runs first and fires only when it cannot flee', () => {
   const game = fleetWar('withdraw-fire', (ship) => {
     if (ship.id === 'fed-scout') return { ...ship, x: 80, y: 50 };
     if (ship.id === 'axis-flagship') return { ...ship, x: 88, y: 50 };
@@ -1124,7 +1124,12 @@ test('a withdrawing ship still shoots at what is already in range', () => {
     return { ...ship, x: 5, y: 95 };
   });
   const ordered = { ...game, orders: { 'fed-scout': { type: 'withdraw', targetId: null } } };
-  assert.equal(chooseAiAction(ordered, 'fed-scout').type, 'photons');
+  const fleeing = chooseAiAction(ordered, 'fed-scout');
+  assert.equal(fleeing.type, 'move', 'a mobile withdrawing hull runs toward Xanadu first instead of stopping to trade fire');
+  assert.ok(fleeing.dx < 0);
+  // Once immobile (engines dead) or docked, it still fires back at threats in range.
+  const crippledScout = withShips(ordered, (ship) => (ship.id === 'fed-scout' ? { ...ship, systems: { ...ship.systems, engines: 0 } } : ship));
+  assert.equal(chooseAiAction(crippledScout, 'fed-scout').type, 'photons');
 });
 
 test('a screening ship posts itself between its ward and the threat', () => {
@@ -1234,19 +1239,26 @@ test('a crippled starbase cannot support the fleet', () => {
   assert.equal(getShip(resolveDocking(game).game, 'fed-cruiser-1').shields, 10);
 });
 
-test('the dockyard rebuilds one damaged subsystem per stardate, worst first', () => {
+test('the dockyard rebuilds damaged subsystems per stardate, worst first (Federation modular +1)', () => {
   const game = fleetWar('dock-systems', (ship) => (ship.id === 'fed-cruiser-1'
     ? { ...ship, x: 54, y: 50, shields: 10, systems: { ...ship.systems, mapper: 0, radio: 0 } }
     : ship));
   const first = getShip(resolveDocking(game).game, 'fed-cruiser-1');
-  // Cruiser template is mapper 2, radio 1, so the mapper's deficit of 2 is the worst.
-  assert.equal(first.systems.mapper, 1);
+  // Federation modular hulls gain +1 extra subsystem unit per stardate (2 total);
+  // cruiser template is mapper 2, radio 1, so both mapper units rebuild first.
+  assert.equal(first.systems.mapper, 2);
   assert.equal(first.systems.radio, 0);
   assert.ok(first.shields > 10, 'shields still recover alongside the hardware');
 
   const second = getShip(resolveDocking(resolveDocking(game).game).game, 'fed-cruiser-1');
   assert.equal(second.systems.mapper, 2, 'and it works down the list on later stardates');
-  assert.equal(second.systems.radio, 0);
+  assert.equal(second.systems.radio, 1);
+
+  // Non-Federation origin hulls (e.g. a captured Axis prize) rebuild 1 unit/stardate.
+  const foreign = withShips(game, (ship) => (ship.id === 'fed-cruiser-1' ? { ...ship, originFaction: 'Axis' } : ship));
+  const foreignFirst = getShip(resolveDocking(foreign).game, 'fed-cruiser-1');
+  assert.equal(foreignFirst.systems.mapper, 1);
+  assert.equal(foreignFirst.systems.radio, 0);
 });
 
 test('docking stops at full shields and crew', () => {
@@ -1749,14 +1761,24 @@ test('wiping out the enemy still wins outright under a scenario', () => {
   assert.equal(evaluateOutcome(wiped).kind, 'federation-win');
 });
 
-test('the hunt is lost if the hunter dies unidentified, won once you know them', () => {
+test('an unidentified destroyed hunter shifts the hunt to Recover Flight Recorder; identified ends it immediately', () => {
   const base = createGame({ seed: 'hunt', reimagined: true, loadout: defaultLoadout(), scenario: 'hunt-the-vendetta' });
   const hunterId = base.objectiveShipId;
   assert.equal(hunterId, base.vendettaShipId, 'the objective is the hull hunting Captain Jason');
 
-  const dead = withShips(base, (ship) => (ship.id === hunterId ? { ...ship, status: 'destroyed' } : ship));
-  assert.equal(evaluateOutcome(dead).kind, 'scenario-loss');
-  assert.match(evaluateOutcome(dead).message, /never learned who commanded it/);
+  // Place Federation hulls far from the wreck (> 15u) so approach hasn't triggered yet.
+  const dead = withShips(base, (ship) => {
+    if (ship.id === hunterId) return { ...ship, x: 20, y: 20, status: 'destroyed' };
+    if (ship.faction === 'Federation') return { ...ship, x: 200, y: 200 };
+    return ship;
+  });
+  assert.equal(evaluateOutcome(dead).kind, 'active', 'shifts to Recover Flight Recorder instead of unfair instant loss');
+  assert.match(scenarioProgress(dead).join(' '), /Recover Flight Recorder/);
+
+  // Approaching within 15u of the wreck recovers the flight recorder and wins.
+  const approached = withShips(dead, (ship) => (ship.id === 'fed-flagship' ? { ...ship, x: 30, y: 20 } : ship));
+  assert.equal(evaluateOutcome(approached).kind, 'scenario-win');
+  assert.match(evaluateOutcome(approached).message, /Flight recorder recovered/);
 
   const identified = { ...dead, scanned: { [hunterId]: true } };
   assert.equal(evaluateOutcome(identified).kind, 'scenario-win');
@@ -1797,6 +1819,10 @@ test('hold Xanadu reports its progress against the target stardate', () => {
   const lines = scenarioProgress(game).join(' ');
   assert.match(lines, /Xanadu: active at 160, 160/);
   assert.ok(lines.includes(`Hold until stardate ${SCENARIOS['defend-xanadu'].stardates}.  Now stardate 7.`), lines);
+
+  const rt = { ...createGame({ seed: 'defend-progress-rt', reimagined: true, realtime: true, loadout: defaultLoadout(), scenario: 'defend-xanadu' }), turn: 2, simTime: 1.625 };
+  const rtLines = scenarioProgress(rt).join(' ');
+  assert.ok(rtLines.includes(`Hold until stardate ${SCENARIOS['defend-xanadu'].stardates}.  Now stardate 2.6.`), rtLines);
 });
 
 // --- Round 11: click to move, sensor honesty, command transfer, log growth ------
@@ -2388,7 +2414,7 @@ test('the dockyard repairs a damaged reactor (Reimagined)', () => {
     ? { ...ship, x: dock.x + 4, y: dock.y, systems: { ...ship.systems, reactor: 1 } }
     : ship));
   const repaired = getShip(resolveDocking(game).game, 'fed-cruiser-1');
-  assert.equal(repaired.systems.reactor, 2, 'the most-damaged subsystem — the reactor — gains a unit');
+  assert.equal(repaired.systems.reactor, 3, 'Federation modular dockyard repairs 2 units of the most-damaged reactor');
 });
 
 // --- Round 15a: the terrain data layer (Reimagined) ---
@@ -3016,10 +3042,13 @@ test('holding a node raises the whole alliance reactor budget, and only its own'
   assert.equal(reactorOutput(getShip(held, 'fed-flagship'), held), 25 + TERRAIN.relayPowerBonus, 'flagship included');
   const axis = getShip(held, 'axis-flagship');
   assert.equal(reactorOutput(axis, held), reactorOutput(axis), 'the enemy gains nothing');
-  // The raised budget lets an allocation through that the bare reactor refuses:
-  // the first four sinks spend 18, so a 20-point reactor leaves the tractor 2.
+  // The raised budget lets an allocation through that the bare reactor clamps:
+  // proportional scaling trims a 24-pt request to the bare 20-pt budget, while
+  // the relay bonus admits every requested sink intact.
   const over = { shields: 4, weapons: 6, engines: 4, sensors: 4, tractor: 6 };
-  assert.equal(clampPowerAllocation(over, cruiser).tractor, 2, 'clamped to the bare 20-point budget');
+  const clamped = clampPowerAllocation(over, cruiser);
+  assert.equal(POWER_SINKS.reduce((sum, sink) => sum + clamped[sink], 0), 20, 'clamped proportionally to the bare 20-point budget');
+  assert.ok(clamped.tractor < 6, 'bare reactor trims the 24-point overcharge');
   assert.equal(clampPowerAllocation(over, cruiser, held).tractor, 6, 'the bonus budget buys the overcharge');
 });
 
@@ -3443,10 +3472,11 @@ test('a captured artillery ship is an under-manned prize like any other hull', (
   const prize = getShip(out.game, 'axis-artillery');
   assert.equal(prize.faction, 'Federation');
   assert.equal(prize.prize?.from, 'Axis');
-  assert.equal(powerEffect(out.game, prize, 'weapons'), PRIZE.manningPenalty, '10 hands cannot work a 120-crew gun platform');
   const floor = Math.ceil(crewCapacity(prize) * PRIZE.manningFloor);
   const crewed = withShips(out.game, (ship) => (ship.id === 'axis-artillery' ? { ...ship, crew: floor } : ship));
-  assert.equal(powerEffect(crewed, getShip(crewed, 'axis-artillery'), 'weapons'), 1);
+  const fullWeapons = powerEffect(crewed, getShip(crewed, 'axis-artillery'), 'weapons');
+  assert.ok(fullWeapons >= 1, 'crewed artillery capital runs at full or overcharged weapons');
+  assert.equal(powerEffect(out.game, prize, 'weapons'), fullWeapons * PRIZE.manningPenalty, '10 hands run the 120-crew gun platform at half');
 });
 
 // --- Argonaut Reimagined, round 18c: the carrier class ---
@@ -4470,7 +4500,7 @@ test('the dockyard rebuilds an ion-stripped hull back to its class complement', 
   assert.equal(templateSystems(getShip(stripped, 'fed-artillery')).ion, ION.carry.Artillery,
     'the ion complement is part of the class, so the dockyard sees it');
   const out = resolveDocking(stripped);
-  assert.equal(systemUnits(getShip(out.game, 'fed-artillery'), 'ion'), 1, 'one unit per stardate, starting from the most-damaged');
+  assert.equal(systemUnits(getShip(out.game, 'fed-artillery'), 'ion'), ION.carry.Artillery, 'Federation modular dockyard rebuilds up to 2 units per stardate');
 });
 
 test('ion never touches a classic war, and old saves tolerate its absence', () => {
@@ -4625,7 +4655,7 @@ test('the computer phase resolves an AI spread salvo', () => {
     if (ship.id === 'fed-cruiser-1') return { ...ship, x: 116, y: 100 };
     return parked(ship);
   });
-  const game = { ...full, terrain: [], ships: full.ships.filter((ship) => ['axis-flagship', 'fed-flagship', 'fed-cruiser-1', 'xanadu'].includes(ship.id)) };
+  const game = { ...full, terrain: [], strategies: null, ships: full.ships.filter((ship) => ['axis-flagship', 'fed-flagship', 'fed-cruiser-1', 'xanadu'].includes(ship.id)) };
   const out = resolveComputerTurns({ ...game, phase: 'computer' });
   assert.ok(out.log.some((line) => /spread of torpedoes/.test(line)), 'the flagship looses the salvo');
 });
@@ -4762,7 +4792,7 @@ test('a tractor tow heads the victim along the tow; a hyperspace jump keeps the 
   const towed = applyPlayerAction(staged, { type: 'tractor', targetId: 'axis-cruiser-1' });
   const victim = getShip(towed.game, 'axis-cruiser-1');
   assert.ok(victim.x < 80, 'the beam hauled the victim west');
-  assert.equal(victim.facing, 120, 'the towed hull turns toward the drag at the rate limit');
+  assert.equal(victim.facing, 150, 'the Axis overdrive hull turns toward the drag at its 150°/stardate rate limit');
   // A jump has no meaningful heading: find a seed whose 10% burn-up roll spares the
   // ship, then assert the facing survived the relocation untouched.
   for (let i = 0; i < 30; i += 1) {
@@ -4787,8 +4817,12 @@ test('setFacing is free, persistent, Federation-only, Reimagined-only, and valid
   assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 370 }).game, 'fed-flagship').facing, 10);
   assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: -90 }).game, 'fed-flagship').facing, 270);
   assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 44.6 }).game, 'fed-flagship').facing, 45);
-  // Any Federation hull takes the helm order by id; enemies do not; garbage is refused.
-  assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 15, shipId: 'fed-cruiser-1' }).game, 'fed-cruiser-1').facing, 15);
+  // Any Federation hull takes the helm order by id (within the 120°/stardate rate,
+  // clamping beyond it); enemies do not; garbage is refused.
+  assert.equal(getShip(applyPlayerAction(game, { type: 'facing', degrees: 45, shipId: 'fed-cruiser-1' }).game, 'fed-cruiser-1').facing, 45);
+  const clampedWing = applyPlayerAction(game, { type: 'facing', degrees: 15, shipId: 'fed-cruiser-1' });
+  assert.equal(getShip(clampedWing.game, 'fed-cruiser-1').facing, 16, 'a 121° request from 136° clamps at the 120°/stardate helm limit');
+  assert.match(clampedWing.messages.join(' '), /120°\/stardate helm limit reached/);
   assert.match(applyPlayerAction(game, { type: 'facing', degrees: 15, shipId: 'axis-flagship' }).messages.join(' '), /Only Federation hulls/);
   assert.match(applyPlayerAction(game, { type: 'facing', degrees: 'north' }).messages.join(' '), /heading in degrees/);
   // A drone has no heading to set.
@@ -4982,10 +5016,10 @@ test('spread splash: the primary is arc-resolved, the caught hulls are not', () 
   const shooter = getShip(game, 'fed-flagship');
   const primary = getShip(game, 'axis-flagship');
   const caught = getShip(game, 'axis-cruiser-1');
-  const out = spreadSplash(game, shooter, primary, 40, createRng('arc-splash'));
+  const out = spreadSplash(game, shooter, primary, 30, createRng('arc-splash'));
   const afterPrimary = getShip(out.game, 'axis-flagship');
   const afterCaught = getShip(out.game, 'axis-cruiser-1');
-  // The primary takes the aimed hit on its aft arc (the shooter bears west of it).
+  // The primary takes the aimed hit on its aft arc (Axis aft holds 35 shields, so 30 stays inside aft).
   assert.ok(afterPrimary.arcs.aft < primary.arcs.aft, 'the primary takes it on the struck arc');
   assert.equal(afterPrimary.arcs.fore, primary.arcs.fore, 'the primary’s other arcs stand');
   // The caught hull's loss is positional: every arc burns in proportion.
@@ -5173,9 +5207,9 @@ test('an AI captain turns its reinforced bow onto the threat it engages', () => 
   });
   const out = resolveComputerTurns({ ...game, phase: 'computer' });
   const axis = getShip(out, 'axis-flagship');
-  assert.equal(axis.facing, 120, 'the bow turns onto the engaged target at the rate limit');
-  assert.equal(struckArc(out, getShip(out, 'fed-cruiser-1'), axis), 'starboard',
-    'one stardate into the turn, the enemy shoots at the starboard quarter');
+  assert.equal(axis.facing, 150, 'the Axis overdrive bow turns onto the engaged target at its 150° rate limit');
+  assert.equal(struckArc(out, getShip(out, 'fed-cruiser-1'), axis), 'fore',
+    'Axis overdrive brings its reinforced fore arc onto the target within a single stardate');
   // Deterministic: the same staged state resolves identically.
   assert.deepEqual(resolveComputerTurns({ ...game, phase: 'computer' }).ships, out.ships);
 });
@@ -5216,9 +5250,9 @@ test('an AI burn keeps the escape heading — a runner shows its weak aft', () =
   });
   const runner = getShip(fleeing, 'axis-flagship');
   const headed = applyHeading(fleeing, runner, runner.x - 20, runner.y);
-  assert.equal(headed.facing, 120, 'the escape turn is rate-limited like every other');
-  assert.equal(struckArc(fleeing, getShip(fleeing, 'fed-cruiser-1'), { ...headed, x: 80 }), 'port',
-    'mid-turn the pursuer meets a quarter arc; the weak aft arrives with the completed turn');
+  assert.equal(headed.facing, 150, 'the Axis escape turn is rate-limited at 150°/stardate');
+  assert.equal(struckArc(fleeing, getShip(fleeing, 'fed-cruiser-1'), { ...headed, x: 80 }), 'aft',
+    'at 150° heading, a pursuer due east already strikes the weak aft arc');
 });
 
 test('AI facing never touches drones, and never fires outside a Reimagined war', () => {
@@ -5262,8 +5296,8 @@ test('the scan report reads an arced hull’s breakdown and heading', () => {
   const game = arcWar('arc-scan-intel', (ship) => (ship.id === 'axis-flagship' ? { ...ship, facing: 90 } : ship));
   const out = applyPlayerAction(game, { type: 'scan', targetId: 'axis-flagship' });
   const shieldsLine = out.report.lines.find((line) => line.startsWith('Shields:'));
-  assert.equal(shieldsLine, 'Shields: 200 (arcs F60 S50 A40 P50), heading 90°',
-    'the scan names the breakdown and the bow');
+  assert.equal(shieldsLine, 'Shields: 200 (arcs F65 S50 A35 P50), heading 90°',
+    'the scan names the Axis overdrive arc breakdown and the bow');
   // A classic scan line is untouched — no breakdown, no heading.
   const classic = placedGame('arc-scan-classic');
   const classicOut = applyPlayerAction(classic, { type: 'scan', targetId: 'axis-flagship' });

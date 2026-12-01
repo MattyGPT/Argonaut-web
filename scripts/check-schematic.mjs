@@ -48,6 +48,9 @@ try {
       panelLabel: panel?.getAttribute('aria-label'),
       inMenu: Boolean(panel && menu.contains(panel)),
       hasArcs: Boolean(menu.querySelector('[data-console-key="arcs"]')),
+      hasDiagram: Boolean(menu.querySelector('[data-console-key="diagram"] svg.schematic-radial-svg')),
+      diagramArcs: menu.querySelectorAll('[data-diagram-arc]').length,
+      diagramBeforeArcs: menu.innerHTML.indexOf('data-console-key="diagram"') < menu.innerHTML.indexOf('data-console-key="arcs"'),
       hasSystems: Boolean(menu.querySelector('[data-console-key="systems"]')),
       hasCrew: Boolean(menu.querySelector('[data-console-key="crew"]')),
       hasReactor: Boolean(menu.querySelector('[data-console-key="reactor"]')),
@@ -73,6 +76,9 @@ try {
   for (const section of ['hasArcs', 'hasSystems', 'hasCrew', 'hasReactor']) {
     assert.equal(own[section], true, `${section} section is drawn for a Reimagined command ship`);
   }
+  assert.equal(own.hasDiagram, true, 'radial 4-arc SVG diagram renders inside known schematic');
+  assert.equal(own.diagramArcs, 4, 'radial diagram draws all four directional shield quadrants');
+  assert.equal(own.diagramBeforeArcs, true, 'radial diagram sits above accessible bar rows');
   assert.deepEqual(own.sinks, ['shields', 'weapons', 'engines', 'sensors', 'tractor'], 'all five reactor sinks are shown');
   assert.ok(own.commandsBeforeSchematic, 'the command grid stays above the interior readout');
 
@@ -122,6 +128,7 @@ try {
       known: menu.querySelector('.schematic')?.dataset.known,
       note: menu.querySelector('[data-console-key="schematic-unknown"]')?.textContent ?? '',
       arcs: menu.querySelectorAll('[data-arc-name]').length,
+      diagramArcs: menu.querySelectorAll('[data-diagram-arc]').length,
       systems: menu.querySelectorAll('[data-system-name]').length,
       sinks: menu.querySelectorAll('[data-sink-name]').length,
       crew: menu.querySelector('[data-console-key="crew"] .schematic-value')?.textContent,
@@ -144,6 +151,7 @@ try {
   assert.match(fog.note, /Interior not observed/, 'and the panel says so');
   assert.match(fog.note, /[Ss]can/, 'it names scanning as the way to earn the readout');
   assert.equal(fog.arcs, 0, 'no arc is drawn for an unread hull');
+  assert.equal(fog.diagramArcs, 0, 'no radial diagram arc is drawn for an unread hull');
   assert.equal(fog.systems, 0, 'no system is drawn');
   assert.equal(fog.sinks, 0, 'no reactor sink is drawn');
   assert.equal(fog.crew, undefined, 'no complement is drawn');

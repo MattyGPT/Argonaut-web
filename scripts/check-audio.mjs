@@ -28,7 +28,11 @@ import { launchBrowser } from './lib/browser.mjs';
  * Installed before any module runs, because the context is created lazily.
  */
 const installAudioProbe = () => {
-  const tally = { contexts: 0, oscillator: 0, gain: 0, biquad: 0, panner: 0, buffer: 0, filters: [], oscillators: [] };
+  const tally = {
+    contexts: 0, oscillator: 0, gain: 0, biquad: 0, panner: 0, buffer: 0,
+    createdBuffers: 0, compressors: 0,
+    filters: [], allFilters: [], oscillators: [], panners: [],
+  };
   window.__audioNodes = tally;
   const Real = window.AudioContext;
   if (!Real) return;
@@ -39,14 +43,17 @@ const installAudioProbe = () => {
       const node = original.apply(this, args);
       tally[key] += 1;
       if (record) tally[record].push(node);
+      if (method === 'createBiquadFilter') tally.allFilters.push(node);
       return node;
     };
   };
   wrap('createOscillator', 'oscillator', 'oscillators');
   wrap('createGain', 'gain');
   wrap('createBiquadFilter', 'biquad', 'filters');
-  wrap('createStereoPanner', 'panner');
+  wrap('createStereoPanner', 'panner', 'panners');
   wrap('createBufferSource', 'buffer');
+  wrap('createBuffer', 'createdBuffers');
+  wrap('createDynamicsCompressor', 'compressors');
   window.AudioContext = class CountedAudioContext extends Real {
     constructor(...args) {
       super(...args);
@@ -188,29 +195,47 @@ try {
     // per-message one, then measure only what the cues themselves create.
     sound.setAudioSettings({ ambience: 0.6, effects: 1, alerts: 1, muted: false });
     sound.playEvent('command', true);
-    const graphNodes = { gain: tally.gain, biquad: tally.biquad };
-    const reset = () => { tally.filters.length = 0; tally.oscillators.length = 0; tally.oscillator = 0; tally.biquad = 0; tally.buffer = 0; tally.panner = 0; };
+    const graphNodes = { gain: tally.gain, biquad: tally.biquad, compressors: tally.compressors };
+    const sharedCommsFilter = tally.allFilters[0] ?? null;
+    const reset = () => {
+      tally.filters.length = 0; tally.oscillators.length = 0; tally.panners.length = 0;
+      tally.oscillator = 0; tally.biquad = 0; tally.buffer = 0; tally.panner = 0;
+    };
 
     const commsFor = (radioUnits) => {
       reset();
       const model = commsModel(game, { ...ship, systems: { ...ship.systems, radio: radioUnits } });
       sound.playComms(true, model);
-      return { model, cutoffs: tally.filters.map((filter) => filter.frequency.value), oscillators: tally.oscillator };
+      return {
+        model,
+        // Shared graph.comms filter receives both cutoff and resonance Q without
+        // spawning fresh BiquadFilterNodes per fleet message.
+        sharedCutoff: sharedCommsFilter?.frequency.value ?? null,
+        sharedResonance: sharedCommsFilter?.Q.value ?? null,
+        extraFilters: tally.filters.length,
+        oscillators: tally.oscillator,
+      };
     };
 
     const clear = commsFor(installed);
     const damaged = commsFor(installed - 1);
     const dead = commsFor(0);
 
-    // The ambience beds: a hum, and a panned storm bed when the rules apply a jam.
+    // The ambience beds: warm lowpassed hum + sub-octave sine, and a panned storm bed.
     // The app is flying a live war with sound on, so it has ALREADY built the hum —
     // tear it down first to measure a cold start, then call again to prove a second
-    // call reuses the bed rather than stacking another oscillator on top of it.
+    // call reuses the bed rather than stacking more oscillators on top of it.
     sound.stopAmbience();
     reset();
     const engine = engineHumModel(game, ship);
     sound.updateAmbience(true, { engine, storm: stormStaticModel(game, ship) });
-    const openSpace = { oscillators: tally.oscillator, buffers: tally.buffer, panners: tally.panner };
+    const openSpace = {
+      oscillators: tally.oscillator,
+      oscTypes: tally.oscillators.map((o) => o.type),
+      humFilter: tally.filters[0] ? { type: tally.filters[0].type, hz: tally.filters[0].frequency.value, q: tally.filters[0].Q.value } : null,
+      buffers: tally.buffer,
+      panners: tally.panner,
+    };
     sound.updateAmbience(true, { engine, storm: stormStaticModel(game, ship) });
     openSpace.afterSecondCall = tally.oscillator;
 
@@ -221,6 +246,20 @@ try {
     sound.updateAmbience(true, { engine, storm });
     const inRing = { oscillators: tally.oscillator, buffers: tally.buffer, panners: tally.panner, pan: storm.pan };
 
+    // Shared noise buffer caching: triggering multiple noise-bearing cues allocates
+    // at most one AudioBuffer across the entire context lifetime.
+    const buffersBefore = tally.createdBuffers;
+    sound.playEvent('explosion', true);
+    sound.playEvent('destruction', true);
+    sound.playEvent('drone', true);
+    const noiseCaching = { before: buffersBefore, after: tally.createdBuffers };
+
+    // Spatial pan on playEvent and exterior playImpact; internal impact stays centred.
+    const panWin = { minX: 0, minY: 0, width: 200, height: 200 };
+    reset();
+    sound.playEvent('phasers', true, { point: { x: 180, y: 100 }, win: panWin });
+    const pannedEvent = { panners: tally.panner, pan: tally.panners[0]?.pan.value ?? null };
+
     // Each impact voice must actually sound, and differ in the band it uses.
     const voices = {};
     for (const [name, record] of Object.entries({
@@ -230,25 +269,36 @@ try {
       shield: { kind: 'damage', targetId: ship.id, payload: { consequences: { delta: { shields: -10, arcs: {}, systems: {}, crew: 0 } } } },
     })) {
       reset();
-      const impact = impactVoiceModel(record, ship.id);
+      const impact = impactVoiceModel(record, ship.id, { point: { x: 180, y: 100 }, win: panWin });
       sound.playImpact(true, impact);
       voices[name] = {
         voice: impact?.voice,
         expectedCutoff: impact?.cutoff,
         oscillators: tally.oscillator,
+        panners: tally.panner,
+        pan: tally.panners[0]?.pan.value ?? 0,
         cutoffs: tally.filters.map((f) => f.frequency.value),
       };
     }
 
+    // Bespoke tactile cues synthesize cleanly without errors.
+    const cues = {};
+    for (const cue of ['denied', 'destruction', 'surrender', 'tractor', 'drone', 'helm', 'stance', 'reactor', 'dockyard', 'sensor']) {
+      reset();
+      sound.playEvent(cue, true);
+      cues[cue] = tally.oscillator + tally.buffer;
+    }
+
     sound.stopAmbience();
-    return { graphNodes, clear, damaged, dead, openSpace, inRing, voices, contexts: tally.contexts, installed };
+    return { graphNodes, clear, damaged, dead, openSpace, inRing, noiseCaching, pannedEvent, voices, cues, contexts: tally.contexts, installed };
   });
 
   assert.ok(webAudio.contexts >= 1, 'a real AudioContext was constructed');
   assert.ok(webAudio.graphNodes.gain >= 3, `the three bus gains were built (${webAudio.graphNodes.gain})`);
+  assert.ok(webAudio.graphNodes.compressors >= 1, 'master DynamicsCompressorNode limiter is in the graph');
   assert.equal(webAudio.installed, 2, 'the flagship carries two radio units, so a damaged-but-alive case exists');
 
-  // The load-bearing claim: the node's own cutoff is the model's cutoff.
+  // The load-bearing claim: the node's own cutoff and resonance match the model.
   // Compared to within an AudioParam's float32 representation rather than exactly:
   // `frequency.value` stores a 32-bit float, so a fractional cutoff such as
   // 1357.2287142747452 cannot round-trip a JS double bit-for-bit. The tolerance is
@@ -256,29 +306,43 @@ try {
   // thousands of hertz — so this pins the mapping without demanding the impossible.
   const FLOAT32_TOLERANCE_HZ = 0.01;
   const matchesModel = (cutoff, model) => Math.abs(cutoff - model.cutoff) < FLOAT32_TOLERANCE_HZ;
+  const matchesQ = (q, model) => Math.abs(q - model.resonance) < 0.01;
 
   assert.equal(webAudio.clear.model.voice, 'clear');
-  assert.ok(webAudio.clear.cutoffs.length > 0, 'a clear line is voiced');
-  for (const cutoff of webAudio.clear.cutoffs) {
-    assert.ok(matchesModel(cutoff, webAudio.clear.model), `the filter on the node carries the model cutoff (${cutoff} vs ${webAudio.clear.model.cutoff})`);
-  }
+  assert.ok(webAudio.clear.oscillators > 0, 'a clear line is voiced');
+  assert.equal(webAudio.clear.extraFilters, 0, 'clear comms reuse shared graph.comms instead of allocating extra filters');
+  assert.ok(matchesModel(webAudio.clear.sharedCutoff, webAudio.clear.model),
+    `the shared comms filter carries the clear model cutoff (${webAudio.clear.sharedCutoff} vs ${webAudio.clear.model.cutoff})`);
+  assert.ok(matchesQ(webAudio.clear.sharedResonance, webAudio.clear.model),
+    `the shared comms filter carries the clear model Q (${webAudio.clear.sharedResonance} vs ${webAudio.clear.model.resonance})`);
+
   assert.equal(webAudio.damaged.model.voice, 'degraded');
-  assert.ok(webAudio.damaged.cutoffs.length > 0, 'a degraded line is voiced');
-  for (const cutoff of webAudio.damaged.cutoffs) {
-    assert.ok(matchesModel(cutoff, webAudio.damaged.model), `the degraded node carries the degraded cutoff (${cutoff} vs ${webAudio.damaged.model.cutoff})`);
-  }
+  assert.equal(webAudio.damaged.extraFilters, 0, 'degraded comms reuse shared graph.comms without allocating per-message filters');
+  assert.ok(matchesModel(webAudio.damaged.sharedCutoff, webAudio.damaged.model),
+    `the shared comms filter carries the degraded cutoff (${webAudio.damaged.sharedCutoff} vs ${webAudio.damaged.model.cutoff})`);
+  assert.ok(matchesQ(webAudio.damaged.sharedResonance, webAudio.damaged.model),
+    `the shared comms filter carries the degraded resonance Q (${webAudio.damaged.sharedResonance} vs ${webAudio.damaged.model.resonance})`);
   assert.ok(webAudio.damaged.model.cutoff < webAudio.clear.model.cutoff, 'a lost radio unit narrowed the real band');
+  assert.ok(webAudio.damaged.sharedResonance > webAudio.clear.sharedResonance, 'and raised radio resonance on the node');
   assert.ok(webAudio.damaged.oscillators >= webAudio.clear.oscillators, 'and it is still audible, not silent');
 
   assert.equal(webAudio.dead.model.voice, 'blocked');
   assert.equal(webAudio.dead.oscillators, 0, 'a burned-out radio creates no voice at all — silence, not a quiet sound');
 
-  assert.equal(webAudio.openSpace.oscillators, 1, 'the engine hum is one oscillator');
-  assert.equal(webAudio.openSpace.afterSecondCall, 1, 'a second update reuses the bed instead of stacking another oscillator');
+  assert.equal(webAudio.openSpace.oscillators, 2, 'the engine hum layers a primary sawtooth and sub-octave sine');
+  assert.deepEqual(webAudio.openSpace.oscTypes, ['sawtooth', 'sine'], 'engine hum waveforms are sawtooth + sub-octave sine');
+  assert.equal(webAudio.openSpace.humFilter?.type, 'lowpass', 'engine hum runs through a warm lowpass filter');
+  assert.ok(Math.abs(webAudio.openSpace.humFilter.hz - 210) < 1 && Math.abs(webAudio.openSpace.humFilter.q - 1.1) < 0.05,
+    `engine hum filter sits at ~210Hz Q 1.1 (saw ${webAudio.openSpace.humFilter.hz}Hz Q ${webAudio.openSpace.humFilter.q})`);
+  assert.equal(webAudio.openSpace.afterSecondCall, 2, 'a second update reuses the bed instead of stacking more oscillators');
   assert.equal(webAudio.openSpace.buffers, 0, 'open space builds no storm bed');
   assert.equal(webAudio.inRing.buffers, 1, 'an ion storm ring builds the static bed');
   assert.equal(webAudio.inRing.panners, 1, 'and pans it');
   assert.ok(webAudio.inRing.pan > 0, 'the eye is to the right on screen, so the pan is right');
+  assert.equal(webAudio.noiseCaching.after, webAudio.noiseCaching.before,
+    `repeated noise cues reuse the cached shared AudioBuffer (${webAudio.noiseCaching.before} -> ${webAudio.noiseCaching.after})`);
+  assert.ok(webAudio.pannedEvent.panners >= 1 && webAudio.pannedEvent.pan > 0.5,
+    `playEvent honours stereo pan for off-centre targets (pan=${webAudio.pannedEvent.pan})`);
 
   for (const [name, voice] of Object.entries(webAudio.voices)) {
     assert.equal(voice.voice, name, `the ${name} fixture resolves to the ${name} voice`);
@@ -292,6 +356,11 @@ try {
   const { arc, breached, internal } = webAudio.voices;
   assert.ok(arc.cutoffs[0] > breached.cutoffs[0], 'a live arc is brighter than a volley walking through a gutted one');
   assert.ok(breached.cutoffs[0] > internal.cutoffs[0], 'and internal damage is the dullest: it is inside the hull');
+  assert.ok(arc.panners > 0 && arc.pan > 0.5, 'exterior arc hit pans spatially when given world point and camera window');
+  assert.equal(internal.panners, 0, 'internal damage stays centred with zero stereo spread');
+  for (const [cue, nodes] of Object.entries(webAudio.cues)) {
+    assert.ok(nodes > 0, `bespoke cue "${cue}" emits real audio nodes`);
+  }
 
   // --- keyboard reach, Escape, and focus restoration -------------------------
   await page.evaluate(() => document.querySelector('#audio-dialog').close());

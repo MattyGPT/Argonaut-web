@@ -14,7 +14,7 @@
  * triggers is deliberately non-fatal: an old war is worth finishing even when it
  * can no longer be reproduced exactly.
  */
-export const RULES_REVISION = 'rules-2026-11-12a';
+export const RULES_REVISION = 'rules-2026-12-01b';
 
 export const GRID_SIZE = 100;
 
@@ -342,7 +342,11 @@ export const POWER = Object.freeze({
    * for the tractor-ram, and the Federation fights by the book with a shields lean.
    */
   profiles: Object.freeze({
-    Axis: Object.freeze({ shields: 2, weapons: 9, engines: 6, sensors: 3, tractor: 2 }),
+    // Sums to 20 (matching reactor-4 cruisers/scouts/interceptors/drones) so
+    // proportional clamping keeps Axis's signature 1.5x weapons, 1.25x engines,
+    // 0.75x sensors, and 0.5x shields on every hull; 25-pt capitals immediately
+    // overcharge engines to 1.5x and tractor/sensors, and relays boost shields.
+    Axis: Object.freeze({ shields: 2, weapons: 9, engines: 5, sensors: 3, tractor: 1 }),
     Bloc: Object.freeze({ shields: 3, weapons: 9, engines: 3, sensors: 5, tractor: 0 }),
     // Retuned in the play-test balance pass: at weapons 3 (half-damage volleys) the
     // harness measured Cabal winning 4.8% of Reimagined wars against 20.8% of
@@ -351,7 +355,24 @@ export const POWER = Object.freeze({
     // so every Cabal ship runs the bias as written: still the most mobile fleet
     // after Axis and the only one overcharging tractor, but its guns bite at 5/6.
     Cabal: Object.freeze({ shields: 3, weapons: 5, engines: 5, sensors: 3, tractor: 4 }),
-    Federation: Object.freeze({ shields: 6, weapons: 6, engines: 4, sensors: 4, tractor: 2 }),
+    // Sums to 20 (matching reactor-4 cruisers/scouts/interceptors/drones) so
+    // proportional clamping keeps 20-pt Federation hulls at full 1.0x weapons &
+    // engines with a shields lean (1.25x) and live tractor, while 25/30-pt
+    // capitals and held relay bonuses overcharge cleanly up toward 1.5x.
+    Federation: Object.freeze({ shields: 5, weapons: 6, engines: 4, sensors: 4, tractor: 1 }),
+  }),
+  /**
+   * Active Relay Overcharge (Stream 4): when an AI hull — or a player invoking
+   * auto-surplus distribution — holds spare reactor budget (from capital extra
+   * reactor units or +5/+10 held relay bonuses), surplus points push sinks up
+   * toward `POWER.overcharge` (1.5x) in alliance doctrine priority order. Sinks
+   * whose base profile is 0 (e.g. Bloc tractor) stay at 0.
+   */
+  overchargePriority: Object.freeze({
+    Axis: Object.freeze(['weapons', 'engines', 'tractor', 'sensors', 'shields']),
+    Bloc: Object.freeze(['weapons', 'shields', 'sensors']),
+    Cabal: Object.freeze(['engines', 'tractor', 'weapons', 'shields']),
+    Federation: Object.freeze(['shields', 'weapons', 'engines', 'tractor']),
   }),
 });
 
@@ -405,7 +426,41 @@ export const TERRAIN = Object.freeze({
   relayCount: 2,
   relayRadius: 10,
   relayPowerBonus: 5,
+  /** Relay radio extension (Stream 4): a held relay extends instant comms across this radius. */
+  relayRadioRange: 80,
   /** Q7: storms are fixed in Phase 2, but features carry an optional velocity hook `v`. */
+});
+
+/**
+ * Opt-in "Volatile Space" battlefield mutator (Stream 5, Reimagined only via
+ * `options.volatileSpace === true`). Activates feature drift (`feature.v`) on
+ * nebulae and ion storms (1-2 units/stardate, reflected at sector bounds) and
+ * schedules telegraphed Solar Flare stardates every 7-9 stardates (announced 2
+ * stardates ahead: pauses shield regeneration and expands ion storm rings by
+ * +4 units on the flare stardate). Strictly inert when off.
+ */
+export const VOLATILE = Object.freeze({
+  driftMin: 1,
+  driftMax: 2,
+  driftingTypes: Object.freeze(['nebula', 'ion-storm']),
+  flareInterval: Object.freeze([7, 9]),
+  flareWarningLead: 2,
+  flareStormExpand: 4,
+});
+
+/**
+ * Active sensors and silent running (Stream 4, Reimagined only). An active
+ * sensor ping temporarily widens scanner/mapper reach and doubles nebula
+ * penetration for 1 stardate while exposing the pinging ship's own bearing
+ * through cover. Silent running halves detection signature at the cost of
+ * weapon silence and halved reactor shield regeneration.
+ */
+export const SENSORS = Object.freeze({
+  pingNebulaMultiplier: 2,
+  pingRangeMultiplier: 1.5,
+  pingDuration: 1,
+  silentSignatureFactor: 0.5,
+  silentRegenFactor: 0.5,
 });
 
 /**
@@ -450,6 +505,8 @@ export const DRONE = Object.freeze({
   escortDistance: 10,
   /** Drones fight to their guns, not to a ram: pursuit stops this short. */
   standoff: 6,
+  /** Stand-off range when drones are tasked to `'scout'` ahead into fog/nebulae. */
+  scoutStandoff: 18,
   /**
    * Spawn posts around the carrier, tried in order for each drone so the bay
    * never materializes on top of the flight deck (or a wingman). Deterministic,
@@ -458,6 +515,9 @@ export const DRONE = Object.freeze({
    */
   spawnOffsets: Object.freeze([[2, 0], [0, 2], [-2, 0], [0, -2], [3, 0], [0, 3], [-3, 0], [0, -3]]),
 });
+
+/** Re-taskable drone wing modes (Stream 4, Reimagined only). */
+export const DRONE_MODES = Object.freeze(['screen', 'harass', 'scout']);
 
 /**
  * Random encounters (Argonaut Reimagined, round 24 — Phase 5 opens). The war's
@@ -815,22 +875,30 @@ export const REALTIME = Object.freeze({
   // damage-per-stardate exactly — a hull volleys once per boundary, player and
   // AI alike. A dial, not a calibrated value.
   volleyInterval: 1,
+  // Stream 5: uncoupled utility cycle (`shields`, `transport`, `tow-start`,
+  // `tow-release`, `launch`) — half a stardate, independent of full weapon
+  // volleys so bridge utility orders never lock out gunnery and vice versa.
+  utilityInterval: 0.5,
   // Round 32 (combat timing). `collisionRadius` must match resolveCollision's
   // 1-unit rule — it is named here so the continuous sweep and the avoidance
   // lookahead read one number. The avoidance dials are Matt's round-32
-  // addition: captains anticipate overlaps and bend their burn around them —
-  // pure geometry, no RNG, no speed cost; `noAvoid` and the player's manual
-  // conn opt out (a ram you order is a ram you get).
+  // addition (upgraded in Stream 5 to dual-side smooth deflection): captains
+  // anticipate overlaps and bend their burn around them — pure geometry, no
+  // RNG, no speed cost; `noAvoid` and the player's manual conn opt out (a ram
+  // you order is a ram you get).
   collisionRadius: 1,
   avoidLookahead: 2,
   avoidMargin: 2,
   avoidAngle: 25,
-  // Round 32 (ordnance): photon and spread warheads fly ballistically — aimed
-  // at the target's position AT LAUNCH, no homing — at `torpedoSpeed` units
-  // per stardate (~3× hull speed: a 30-unit run lands in about half a second
-  // at 1×), detonating on the first sub-tick they come within `impactRadius`
-  // of any hull, or at their end point. Dodging is real; so is body-blocking.
-  torpedoSpeed: 280,
+  avoidMaxAngle: 75,
+  // Round 32 + Stream 5 (ordnance): photon and spread warheads fly
+  // ballistically — no homing — at `torpedoSpeed` units per stardate (7 units
+  // per sub-tick: ~1.5-2.5 sub-ticks across 10-15u photon/spread reach),
+  // detonating on the first sub-tick they come within `impactRadius` of an
+  // active hull, or at their end point. AI shooters use deterministic lead
+  // prediction (`leadTargetPoint`); agile players/escorts can visibly see,
+  // dodge, or body-block salvos.
+  torpedoSpeed: 56,
   impactRadius: 2,
 });
 
@@ -841,13 +909,43 @@ export const REALTIME = Object.freeze({
  * target: it tells a carrier to loose its drones when the enemy closes, and like
  * `board` it is Reimagined-only — `setOrder` refuses it elsewhere.
  */
-export const ORDER_TYPES = Object.freeze(['focus', 'hold', 'withdraw', 'escort', 'intercept', 'screen', 'board', 'launch']);
+export const ORDER_TYPES = Object.freeze(['focus', 'hold', 'withdraw', 'escort', 'intercept', 'screen', 'board', 'launch', 'relay', 'rally', 'rescue', 'recover']);
 /**
  * The targeted orders. `board` (round 17) is the odd one out: it names a
  * *vacant* hull rather than an active ship, and it is Reimagined-only — `setOrder`
  * refuses it elsewhere, so a classic war never sees a boarding party.
  */
 export const TARGETED_ORDERS = Object.freeze(['escort', 'intercept', 'screen', 'board']);
+
+/**
+ * Radio-gated one-click fleet signals (Stream 4, Reimagined only). Each signal
+ * assigns standing orders and combat stances to all Federation wingmen currently
+ * in radio contact with the command ship.
+ */
+export const FLEET_SIGNALS = Object.freeze({
+  'line-abreast': Object.freeze({
+    id: 'line-abreast',
+    label: 'Line abreast',
+    summary: 'Escorts screen the flagship, support hulls escort, balanced standard stance.',
+  }),
+  'general-pursuit': Object.freeze({
+    id: 'general-pursuit',
+    label: 'General pursuit',
+    summary: 'All wingmen in contact focus fire in aggressive firing stance.',
+  }),
+  'damage-control': Object.freeze({
+    id: 'damage-control',
+    label: 'Damage control',
+    summary: 'Wounded hulls withdraw to dockyard; all wingmen shift to evasive stance.',
+  }),
+  'relay-surge': Object.freeze({
+    id: 'relay-surge',
+    label: 'Relay surge',
+    summary: 'Wingmen split to capture and hold relay nodes across the sector.',
+  }),
+});
+
+export const FLEET_SIGNAL_IDS = Object.freeze(Object.keys(FLEET_SIGNALS));
 
 /** How close an ordered ship stations itself, in map units. */
 export const FLEET_ORDER_TUNING = Object.freeze({
@@ -882,8 +980,8 @@ export const DOCKING = Object.freeze({
  */
 export const STALEMATE_ROUNDS = 12;
 
-/** The three combat stances a Reimagined hull may hold (round 21). */
-export const STANCES = Object.freeze(['standard', 'firing', 'evasive']);
+/** The four combat stances a Reimagined hull may hold (round 21 + Stream 4 silent running). */
+export const STANCES = Object.freeze(['standard', 'firing', 'evasive', 'silent']);
 
 /**
  * Combat stances (Argonaut Reimagined, round 21 — Phase 4 opens). A per-turn
@@ -908,9 +1006,9 @@ export const STANCES = Object.freeze(['standard', 'firing', 'evasive']);
  */
 export const STANCE = Object.freeze({
   /** Shooter's own miss chance while in this stance (added to the roll). */
-  selfMiss: Object.freeze({ standard: 0, firing: -0.05, evasive: 0.08 }),
+  selfMiss: Object.freeze({ standard: 0, firing: -0.05, evasive: 0.08, silent: 0 }),
   /** Miss chance of shots fired AT a hull in this stance (added to the roll). */
-  incomingMiss: Object.freeze({ standard: 0, firing: -0.05, evasive: 0.15 }),
+  incomingMiss: Object.freeze({ standard: 0, firing: -0.05, evasive: 0.15, silent: 0 }),
   /** Clamp on the total miss chance, so no volley is a certain hit or a certain miss. */
   missFloor: 0.05,
   missCeil: 0.95,
@@ -1000,6 +1098,72 @@ export const ARC = Object.freeze({
    * pre-arcs durability). Deterministic integer rounding; no RNG.
    */
   spillFraction: 0.5,
+});
+
+/**
+ * Asymmetric faction signature hardware (Stream 4, Reimagined only). Keyed by
+ * builder (`ship.originFaction`), NOT current owner — so captured prizes keep
+ * their builder's signature hardware traits. Classic hulls never carry
+ * `originFaction` and never consult this table, preserving byte-identical
+ * Classic calibration.
+ */
+export const FACTION_TRAITS = Object.freeze({
+  [FACTIONS.FEDERATION]: Object.freeze({
+    id: 'modular',
+    faction: FACTIONS.FEDERATION,
+    name: 'Modular Bays',
+    summary: 'Dockyard repairs +1 extra subsystem unit per stardate; balanced reactor and 120° helm.',
+    dockyardBonusSystems: 1,
+    turnRate: MANEUVER.turnRate,
+    arcWeights: ARC.weights,
+    asteroidCoverFactor: 1,
+    phaserRangeBonus: 0,
+    tractorRangeBonus: 0,
+    tractorPullMultiplier: 1,
+    nebulaSignatureDelta: 0,
+  }),
+  [FACTIONS.AXIS]: Object.freeze({
+    id: 'overdrive',
+    faction: FACTIONS.AXIS,
+    name: 'Overdrive Thrusters',
+    summary: '150°/stardate helm turn rate (+30°); reinforced 1.3× fore arc, thinner 0.7× aft arc.',
+    dockyardBonusSystems: 0,
+    turnRate: 150,
+    arcWeights: Object.freeze({ fore: 1.3, starboard: 1, aft: 0.7, port: 1 }),
+    asteroidCoverFactor: 1,
+    phaserRangeBonus: 0,
+    tractorRangeBonus: 0,
+    tractorPullMultiplier: 1,
+    nebulaSignatureDelta: 0,
+  }),
+  [FACTIONS.BLOC]: Object.freeze({
+    id: 'capacitors',
+    faction: FACTIONS.BLOC,
+    name: 'Focused Capacitors',
+    summary: 'Halves asteroid cover miss penalty and +2 phaser range (32); heavier 90°/stardate helm.',
+    dockyardBonusSystems: 0,
+    turnRate: 90,
+    arcWeights: ARC.weights,
+    asteroidCoverFactor: 0.5,
+    phaserRangeBonus: 2,
+    tractorRangeBonus: 0,
+    tractorPullMultiplier: 1,
+    nebulaSignatureDelta: 0,
+  }),
+  [FACTIONS.CABAL]: Object.freeze({
+    id: 'gravitic',
+    faction: FACTIONS.CABAL,
+    name: 'Gravitic Projectors',
+    summary: '+5 tractor range (40), +20% tractor pull, and −2 nebula detection signature.',
+    dockyardBonusSystems: 0,
+    turnRate: MANEUVER.turnRate,
+    arcWeights: ARC.weights,
+    asteroidCoverFactor: 1,
+    phaserRangeBonus: 0,
+    tractorRangeBonus: 5,
+    tractorPullMultiplier: 1.2,
+    nebulaSignatureDelta: -2,
+  }),
 });
 
 /**
@@ -1240,17 +1404,33 @@ export const SCENARIOS = Object.freeze({
   'defend-xanadu': Object.freeze({
     id: 'defend-xanadu',
     title: 'Hold Xanadu',
-    brief: 'Xanadu must still be standing when the stardate reaches the target. Lose the base and the war is lost, whatever else survives.',
+    brief: 'Xanadu must still be standing when the stardate reaches the target. Enemy alliances escalate their siege at stardates 10 and 20; lose the base and the war is lost.',
     // Raised from 20 when the hull complements doubled: a 320-shield base survived
     // to 20 in 26 of 60 unordered wars, which made the objective trivial. At 30 the
     // measured spread is 20 of 60 screening against 11 of 60 unordered, close to the
     // 2:1 ratio the scenario was originally tuned to.
     stardates: 30,
+    escalateTurns: Object.freeze([10, 20]),
   }),
   'hunt-the-vendetta': Object.freeze({
     id: 'hunt-the-vendetta',
     title: 'Hunt the hunter',
-    brief: 'One enemy captain has sworn to destroy you. Scan the enemy fleet to learn which hull they command, then end them — if the war kills your hunter before you identify them, you will never know who was coming for you.',
+    brief: 'One enemy captain aboard an unknown warship has sworn to destroy you. Follow radio intercepts every 5 stardates, scan enemy hulls to identify them, then end them — or recover their flight recorder within 15 units of the wreck if another fleet kills them first.',
+    clueInterval: 5,
+    recorderRange: 15,
+  }),
+  'prize-war': Object.freeze({
+    id: 'prize-war',
+    title: 'Prize War',
+    brief: 'Corsair rules: first alliance to capture and hold 3 prizes (or secure 3 docked/held prizes) wins the war — or be the last fleet standing.',
+    targetPrizes: 3,
+  }),
+  'relay-dominance': Object.freeze({
+    id: 'relay-dominance',
+    title: 'Relay Dominance',
+    brief: 'King of the Sector: three relay nodes anchor the battlefield. Holding a majority of relays awards +1 Control Point per stardate — first alliance to 25 CP (or last fleet standing) wins.',
+    relayCount: 3,
+    targetControl: 25,
   }),
 });
 
