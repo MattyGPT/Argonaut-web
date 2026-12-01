@@ -1,6 +1,7 @@
 import { paintContactDensity } from './ui/contacts.js';
 import { applyPlayerAction, defaultTargetFor, eligibleTargets, maneuverTo, orderTargets, REALTIME_COOLDOWN, sensorSweep } from './game/actions.js';
-import { SPECTATOR_TICK_MS, GRID_SIZE, LOADOUT, REALTIME, RULES_REVISION, TARGETED_ORDERS, WEAPONS } from './game/constants.js';
+import { calledSystemTargets, PREVIEW_WEAPONS, tacticsPreview } from './game/tactics-preview.js';
+import { SPECTATOR_TICK_MS, GRID_SIZE, LOADOUT, REALTIME, RULES_REVISION, SHIP_TEMPLATES, TARGETED_ORDERS, TERRAIN, WEAPONS } from './game/constants.js';
 import { createActionLog, recordAction, recordSweep, restoreActionLog } from './game/action-log.js';
 import { advanceReplay, createReplayArtifact, decodeReplay, encodeReplay, openReplay, replayCompatibility, replayDivergence, replayDone, replayLoadoutFaithful, replayOptionsFromGame, replayProgress, replayWar, seekReplay } from './game/replay.js';
 import { chronicleText, composeChronicle, createChronicle, recordChronicle, restoreChronicle } from './ui/chronicle.js';
@@ -10,9 +11,11 @@ import { scenarioFor } from './game/scenarios.js';
 import { positionAt, positionsOf, simTimeOf } from './game/realtime.js';
 import { resolveAutopilotTurn, resolveComputerTurns, stepContinuum } from './game/turns.js';
 import { bindInput, normalizeNewGameOptions, promptForConfirmation, promptForCoordinates, promptForTarget, promptForTowDestination, refreshTargetPrompt } from './ui/input.js';
-import { cameraWindow, centerOn, clampCamera, distanceScale, fieldTransform, makeCamera, minimapWindow, panBy, zoomAt } from './ui/camera.js';
+import { cameraWindow, centerOn, clampCamera, distanceScale, fieldTransform, makeCamera, minimapWindow, panBy, worldFromViewport, zoomAt } from './ui/camera.js';
 import { updateEffectsCamera } from './ui/fx.js';
 import { renderSectorScreen } from './ui/sector.js';
+import { factionText } from './ui/faction-identity.js';
+import { escapeHtml } from './ui/html.js';
 import {
   ordinaryBattleEvents,
   createPlaybackSession,
@@ -24,7 +27,7 @@ import {
   whenPlaybackUnlocked,
   withPlaybackLock,
 } from './ui/battle-events.js';
-import { commandReadiness, fanOutOffsets, markerFanOptions, primeMoveMemory, renderGame, reportFor, repositionMapOverlays, targetExplanation, targetGeometryKnown, updateSensorCard, updateTargetReadiness } from './ui/render.js';
+import { commandReadiness, fanOutOffsets, markerFanOptions, primeMoveMemory, readinessHtml, renderGame, reportFor, repositionMapOverlays, targetExplanation, targetGeometryKnown, updateSensorCard, updateTargetReadiness } from './ui/render.js';
 import { terrainMaterial } from './ui/terrain-art.js';
 import { schematicKnown } from './ui/schematic.js';
 import { playComms, playEffect, playEvent, playImpact, playRegen, setAudioSettings, stopAmbience, updateAmbience } from './ui/sound.js';
@@ -50,6 +53,18 @@ const SAVE_KEY = 'argonaut-web-save-v1';
 const CAMPAIGN_SAVE_KEY = 'argonaut-web-save-campaign-v1';
 const PRACTICE_SAVE_KEY = 'argonaut-web-save-practice-v1';
 const OPERATION_SAVE_KEY = 'argonaut-web-save-operation-v1';
+const ONBOARDING_KEY = 'argonaut-web-onboarding-dismissed';
+let hadPriorSession = false;
+let onboardingDismissed = false;
+try {
+  hadPriorSession = Boolean(
+    localStorage.getItem(SAVE_KEY)
+    || localStorage.getItem(CAMPAIGN_SAVE_KEY)
+    || localStorage.getItem(OPERATION_SAVE_KEY)
+    || localStorage.getItem(PRACTICE_SAVE_KEY),
+  );
+  onboardingDismissed = localStorage.getItem(ONBOARDING_KEY) === '1';
+} catch { /* unavailable storage */ }
 let operationSession = null;
 let operationLoadNotice = null;
 try {
@@ -279,6 +294,24 @@ const collectRecords = (records) => {
 
 /** The war's field, defaulting safely for an old save that predates `gridSize`. */
 const field = () => game?.gridSize ?? GRID_SIZE;
+const activeMapGame = () => (replaySession ? replaySession.cursor.game : game);
+const activeGrid = () => activeMapGame()?.gridSize ?? GRID_SIZE;
+const activeCamera = () => {
+  if (replaySession) {
+    const rg = replaySession.cursor.game;
+    if (!rg?.reimagined) return null;
+    const grid = rg.gridSize ?? GRID_SIZE;
+    const rect = getMapRect();
+    const aspect = rect.width && rect.height ? rect.width / rect.height : undefined;
+    if (!replaySession.camera) {
+      replaySession.camera = clampCamera({ ...makeCamera(grid), zoom: 1, follow: false, aspect }, grid);
+    } else if (replaySession.camera.aspect !== aspect) {
+      replaySession.camera = clampCamera({ ...replaySession.camera, aspect }, grid);
+    }
+    return replaySession.camera;
+  }
+  return view.camera;
+};
 
 /**
  * Keep the camera alive and, while it is following, framed on the command ship. The
@@ -303,7 +336,10 @@ const syncCamera = () => {
 };
 
 /** The camera's visible window, for the FX layer and the click-to-maneuver map. */
-const currentWindow = () => (game ? cameraWindow(field(), view.camera) : null);
+const currentWindow = () => {
+  const active = activeMapGame();
+  return active ? cameraWindow(activeGrid(), activeCamera()) : null;
+};
 
 /**
  * The precision-fire dials as last set in this war's phaser prompts, so a player
@@ -571,12 +607,32 @@ const renderWalkthrough = () => {
   }
   if (!operationSession && !practiceSession) try { localStorage.setItem(WALKTHROUGH_KEY, JSON.stringify(walkthrough)); } catch { /* Optional UI preference. */ }
 };
+const syncOnboardingBanner = () => {
+  const banner = document.querySelector('#onboarding-banner');
+  if (!banner) return;
+  const show = Boolean(
+    !hadPriorSession
+    && !onboardingDismissed
+    && game
+    && !game.reimagined
+    && (game.turn ?? 1) === 1
+    && !sectorMode()
+    && !operationSession
+    && !practiceSession
+    && !replaySession
+    && !walkthrough?.active
+    && !document.body.classList.contains('focus-mode')
+    && !game.outcome,
+  );
+  banner.hidden = !show;
+};
+
 const showScreens = () => {
   cachedMapRect = null;
   const sector = sectorMode();
   if (sector && panelState.focus) toggleFocusMode();
   document.querySelector('#game-root').hidden = sector;
-  document.querySelector('#command-priorities').hidden = sector || !game?.reimagined;
+  document.querySelector('#command-priorities').hidden = sector || !game?.reimagined || Boolean(operationSession || practiceSession);
   document.querySelector('#sector-root').hidden = !sector;
   // Round 31: the stylesheet kills the stardate glide while a real-time war's
   // sim clock is the motion.
@@ -627,6 +683,7 @@ const showScreens = () => {
   document.querySelectorAll('[data-practice-start]').forEach((button) => { button.disabled = Boolean(practiceSession || operationSession); });
   document.querySelectorAll('[data-walkthrough-action="start"]').forEach((button) => { button.disabled = Boolean(!game || practiceSession || operationSession); });
   renderWalkthrough();
+  syncOnboardingBanner();
   if (practiceSession) {
     const markup = practicePanelMarkup(game);
     if (practiceMarkup !== markup) {
@@ -775,11 +832,20 @@ document.querySelector('#finish-playback').addEventListener('click', () => {
   playbackSession?.finish();
   document.querySelector('#map svg.fx-layer')?.remove();
 });
-document.querySelector('#playback-mode').value = playbackMode;
-document.querySelector('#playback-mode').addEventListener('change', (event) => {
-  playbackMode = event.target.value === 'full' ? 'full' : 'compact';
-  try { localStorage.setItem(PLAYBACK_KEY, playbackMode); } catch { /* unavailable storage */ }
-});
+const syncPlaybackModeControls = () => {
+  const main = document.querySelector('#playback-mode');
+  if (main && main.value !== playbackMode) main.value = playbackMode;
+  const display = document.querySelector('#display-playback-mode');
+  if (display && display.value !== playbackMode) display.value = playbackMode;
+};
+syncPlaybackModeControls();
+for (const selector of ['#playback-mode', '#display-playback-mode']) {
+  document.querySelector(selector)?.addEventListener('change', (event) => {
+    playbackMode = event.target.value === 'full' ? 'full' : 'compact';
+    try { localStorage.setItem(PLAYBACK_KEY, playbackMode); } catch { /* unavailable storage */ }
+    syncPlaybackModeControls();
+  });
+}
 
 // Minimap decluttering follows the same visible, interpolated positions as the
 // tactical map. A departing ship must not keep its old cluster offset.
@@ -850,7 +916,7 @@ const playTrajectory = () => new Promise((resolve) => {
     // onto the same screen-space ring the boundary render uses, so a converging
     // melee reads as separate glyphs instead of one blob mid-burn.
     const offsets = fanOutOffsets(positions.map(({ id, at }) => ({ id, x: at.x, y: at.y })), markerFanOptions(document.body.classList.contains('classic') ? 'letters' : shipArtPref));
-    paintContactDensity(positions.map(({ el, id, at }) => ({ el, id, ...at })), currentWindow(), getMapRect(), { mode: game.reimagined ? contactMode : 'full', offsets });
+    paintContactDensity(positions.map(({ el, id, at }) => ({ el, id, ...at })), currentWindow(), getMapRect(), { mode: game.reimagined ? contactMode : 'full', offsets, preserveIds: game.playerShipId ? new Set([game.playerShipId]) : null });
     positions.forEach(({ el, id, at }) => {
       place(el, at);
       const offset = offsets.get(id);
@@ -951,7 +1017,7 @@ const renderFrame = () => {
     entries.push({ el, id: ship.id, ship, x: at.x, y: at.y });
   });
   const offsets = fanOutOffsets(entries, markerFanOptions(document.body.classList.contains('classic') ? 'letters' : shipArtPref));
-  paintContactDensity(entries, currentWindow(), rect, { mode: game.reimagined ? contactMode : 'full', offsets });
+  paintContactDensity(entries, currentWindow(), rect, { mode: game.reimagined ? contactMode : 'full', offsets, preserveIds: game.playerShipId ? new Set([game.playerShipId]) : null });
   for (const { el, id, ship, x, y } of entries) {
     const baseX = Number(el.dataset.baseX);
     const baseY = Number(el.dataset.baseY);
@@ -1037,7 +1103,7 @@ const renderFrame = () => {
     const baseline = game.phase !== 'player' || game.outcome || isSpectator(game) || view.battlePaused || playbackLocked();
     const cycling = (game.readyAt?.[game.playerShipId] ?? 0) > simTimeOf(game);
     const readiness = document.querySelector('#command-readiness');
-    if (readiness) readiness.textContent = commandReadiness(game, view);
+    if (readiness) readiness.innerHTML = readinessHtml(game, view);
     document.querySelectorAll('[data-command]').forEach((button) => {
       if (REALTIME_COOLDOWN.has(button.dataset.command)) button.disabled = baseline || cycling;
     });
@@ -1184,6 +1250,24 @@ const syncTimeControls = () => {
     const button = document.querySelector(`#speed-${step}`);
     if (button) button.setAttribute('aria-pressed', String((view.speed ?? 1) === step));
   }
+  const rtPaused = Boolean(game?.realtime && !sectorMode() && !game.outcome && (help.pausesBattle || view.paused));
+  document.body.classList.toggle('rt-paused', rtPaused);
+  const pausedBadge = document.querySelector('#rt-paused-badge');
+  if (pausedBadge) {
+    pausedBadge.hidden = !rtPaused;
+    pausedBadge.textContent = help.pausesBattle ? 'PAUSED FOR HELP' : 'PAUSED';
+  }
+  const focusPause = document.querySelector('[data-focus-pill="pause"]');
+  if (focusPause) {
+    focusPause.hidden = !game?.realtime || sectorMode();
+    focusPause.textContent = help.pausesBattle || view.paused ? 'Resume' : 'Pause';
+    focusPause.disabled = help.active || Boolean(game?.outcome) || Boolean(practiceSession && game.practice.status !== 'active');
+  }
+  const focusSpeed = document.querySelector('[data-focus-pill="speed"]');
+  if (focusSpeed) {
+    focusSpeed.hidden = !game?.realtime || sectorMode();
+    focusSpeed.textContent = `${view.speed ?? 1}×`;
+  }
   syncSimLoop();
 };
 const resetSimClock = () => {
@@ -1216,22 +1300,42 @@ for (const step of REALTIME.speedSteps) {
   document.querySelector(`#speed-${step}`).addEventListener('click', () => setSpeed(step));
 }
 
-// Space pauses; , and . step the speed. Only in a real-time war, never while a
-// dialog owns the keyboard or focus sits on a control Space should activate.
+// Space pauses (on release when not used for Space-drag panning); , and . step the speed.
+// Only in a real-time war, never while a dialog owns the keyboard or focus sits on a control Space should activate.
+let spacePanHeld = false;
+let spacePanUsed = false;
 document.addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (!game?.realtime || sectorMode() || document.querySelector('dialog[open]')) return;
+  if (sectorMode() || document.querySelector('dialog[open]')) return;
   if (event.target.matches?.('input,select,textarea,button,summary,a[href]')) return;
-  if (event.key === ' ') {
+  if (event.key === ' ' && (game?.realtime || game?.reimagined)) {
     event.preventDefault();
-    setPaused(!view.paused);
+    if (!event.repeat) {
+      spacePanHeld = true;
+      spacePanUsed = false;
+    }
     return;
   }
+  if (!game?.realtime) return;
   if (event.key === ',' || event.key === '.') {
     const steps = REALTIME.speedSteps;
     const index = Math.max(0, steps.indexOf(view.speed ?? 1));
     setSpeed(steps[event.key === ',' ? Math.max(0, index - 1) : Math.min(steps.length - 1, index + 1)]);
   }
+});
+document.addEventListener('keyup', (event) => {
+  if (event.key !== ' ' || !spacePanHeld) return;
+  const dragged = spacePanUsed;
+  spacePanHeld = false;
+  spacePanUsed = false;
+  if (dragged) return;
+  if (!game?.realtime || sectorMode() || document.querySelector('dialog[open]')) return;
+  if (event.target.matches?.('input,select,textarea,button,summary,a[href]')) return;
+  setPaused(!view.paused);
+});
+window.addEventListener('blur', () => {
+  spacePanHeld = false;
+  spacePanUsed = false;
 });
 
 // Pointer-clicking toolbar/time/view toggles should not trap Space in a
@@ -1374,7 +1478,14 @@ const dispatch = async (action) => {
     if (!ship || ship.status === 'destroyed' || (action.fromContactPicker && !targetGeometryKnown(game, ship))) return;
     // Clicking a hull opens the context menu that grows out of it; clicking the
     // same hull again puts the menu away.
-    view = { ...view, contextShipId: !action.fromContactPicker && view.contextShipId === ship.id ? null : ship.id, contextFromPicker: Boolean(action.fromContactPicker), hoverShipId: null };
+    const nextContextId = !action.fromContactPicker && view.contextShipId === ship.id ? null : ship.id;
+    view = {
+      ...view,
+      contextShipId: nextContextId,
+      contextFromPicker: Boolean(action.fromContactPicker),
+      hoverShipId: null,
+      ...(nextContextId !== view.contextShipId ? { shipMenuTab: null } : {}),
+    };
     if (action.fromContactPicker && game.reimagined) {
       view.camera = clampCamera({ ...view.camera, cx: ship.x, cy: ship.y, follow: false }, field());
     }
@@ -1383,10 +1494,17 @@ const dispatch = async (action) => {
     return;
   }
 
+  if (action.type === 'menu-tab') {
+    if (!view.contextShipId || !['actions', 'interior'].includes(action.tab)) return;
+    view = { ...view, shipMenuTab: action.tab };
+    refresh();
+    return;
+  }
+
   if (action.type === 'menu-close') {
     if (!view.contextShipId) return;
     const returnToPicker = view.contextFromPicker;
-    view = { ...view, contextShipId: null, contextFromPicker: false, hoverShipId: null };
+    view = { ...view, contextShipId: null, contextFromPicker: false, shipMenuTab: null, hoverShipId: null };
     refresh();
     if (returnToPicker) document.querySelector('#contact-picker').focus({ preventScroll: true });
     return;
@@ -1503,6 +1621,47 @@ const dispatch = async (action) => {
   // nothing in a Classic war, so a stray keystroke never draws a refusal.
   if ((action.type === 'launch' || action.type === 'disengage' || action.type === 'ion' || action.type === 'spread') && !game.reimagined) return;
 
+  const capWord = (value) => (value ? `${value[0].toUpperCase()}${value.slice(1)}` : '');
+  const shotFactorsHtml = (weapon, details) => {
+    const target = getShip(game, details.targetId);
+    const known = targetGeometryKnown(game, target);
+    const preview = tacticsPreview(game, {
+      weapon,
+      targetId: details.targetId,
+      power: details.power,
+      focus: details.focus,
+      targetKnown: known,
+    });
+    if (!preview.targetKnown || preview.hitChance === null) return '';
+    const m = preview.modifiers;
+    const hitPct = Math.round(preview.hitChance * 100);
+    const mods = [`<span class="shot-mod">Base ${Math.round((1 - m.base) * 100)}%</span>`];
+    if (m.shooterStance.suppressedByMove) {
+      mods.push('<span class="shot-mod penalty">Firing bonus lost (moved)</span>');
+    } else if (m.shooterStance.delta !== 0) {
+      const bonus = m.shooterStance.delta < 0;
+      mods.push(`<span class="shot-mod ${bonus ? 'bonus' : 'penalty'}">${capWord(m.shooterStance.stance)} ${bonus ? '+' : '-'}${Math.round(Math.abs(m.shooterStance.delta) * 100)}%</span>`);
+    }
+    if (m.targetStance.delta !== 0) {
+      const bonus = m.targetStance.delta < 0;
+      mods.push(`<span class="shot-mod ${bonus ? 'bonus' : 'penalty'}">Target ${escapeHtml(m.targetStance.stance)} ${bonus ? '+' : '-'}${Math.round(Math.abs(m.targetStance.delta) * 100)}%</span>`);
+    }
+    if (m.asteroidCover > 0) mods.push(`<span class="shot-mod penalty">Asteroids -${Math.round(m.asteroidCover * 100)}%</span>`);
+    if (m.ionRing > 0) mods.push(`<span class="shot-mod penalty">Ion storm -${Math.round(m.ionRing * 100)}%</span>`);
+    if (m.compositeMove > 0) mods.push(`<span class="shot-mod penalty">Moved -${Math.round(m.compositeMove * 100)}%</span>`);
+    const dmg = preview.damage;
+    const dmgText = dmg
+      ? `${dmg.min}–${dmg.max} dmg${dmg.nonLethal ? ' (ion)' : dmg.surgical ? ' (surgical)' : ''}${dmg.splashRadius ? ` · splash ${dmg.splashRadius}u` : ''}`
+      : '';
+    const arcText = preview.struckArc
+      ? `Struck arc: ${capWord(preview.struckArc)}${preview.struckArcShields != null ? ` · ${preview.struckArcShields}/${preview.struckArcCapacity} shields` : ' · scan to inspect arc shields'}`
+      : '';
+    const ballisticNote = preview.ballistic ? 'Ballistic flight — target motion can evade.' : '';
+    return `<div class="shot-factors-head"><span class="shot-factors-hit">Hit chance: ${hitPct}%</span>${dmgText ? `<span class="shot-factors-dmg">${escapeHtml(dmgText)}</span>` : ''}</div>`
+      + `<div class="shot-factors-mods">${mods.join('')}</div>`
+      + (arcText || ballisticNote ? `<p class="shot-factors-arc">${escapeHtml([arcText, ballisticNote].filter(Boolean).join(' · '))}</p>` : '');
+  };
+
   // Transport needs a crew count even when the ship menu has already named the
   // hull, so the prompt opens with the clicked ship preselected. In a precision
   // war phaser fire goes through the prompt even with a named target, because
@@ -1515,6 +1674,12 @@ const dispatch = async (action) => {
     if (action.type === 'tractor') pool.push(...game.ships.filter((ship) => ship.id !== actor?.id && ship.status === 'active' && ship.faction === actor?.faction && ship.encounter?.type === 'distress'));
     const candidates = pool.filter((ship) => targetGeometryKnown(game, ship));
     const preferredId = defaultTargetFor(game, action.type);
+    const formatTargetOption = (ship) => {
+      const parts = [factionText(ship.faction)];
+      if (actor && targetGeometryKnown(game, ship)) parts.push(`${distance(actor, ship).toFixed(1)}u`);
+      parts.push(`Shd ${ship.shields}`);
+      return `${ship.name} — ${parts.join(' · ')}`;
+    };
     const details = await promptForTarget(
       action.type === 'transport' ? 'Transporter target' : `${action.type} target`,
       candidates,
@@ -1522,21 +1687,22 @@ const dispatch = async (action) => {
         amount: action.type === 'transport',
         transfer: action.type === 'transport',
         defaultId: action.targetId ?? (candidates.some((ship) => ship.id === preferredId) ? preferredId : candidates[0]?.id),
+        formatOption: formatTargetOption,
         availability: (details) => targetExplanation(game, { ...action, ...details }, view),
+        ...(PREVIEW_WEAPONS.includes(action.type) ? { shotPreview: (details) => shotFactorsHtml(action.type, details) } : {}),
         ...(precisionPrompt ? {
           precision: {
             systemsForTarget: (targetId) => {
               const target = getShip(game, targetId);
-              if (!target) {
-                const union = [...new Set(candidates.flatMap((ship) => Object.keys(ship.systems ?? {})))];
-                return union.length ? union : Object.keys(actor?.systems ?? {});
+              const called = target ? calledSystemTargets(game, targetId, { targetKnown: targetGeometryKnown(game, target) }) : [];
+              if (called.length) {
+                return called.map((entry) => ({
+                  value: entry.name,
+                  label: entry.units != null ? `${entry.name} (${entry.disabled ? 'out' : `${entry.units}/${entry.installed}`})` : entry.name,
+                }));
               }
-              if (schematicKnown(game, target)) {
-                const live = Object.entries(target.systems ?? {}).filter(([, units]) => units > 0).map(([name]) => name);
-                if (live.length) return live;
-              }
-              const installed = Object.entries(templateSystems(target) ?? target.systems ?? {}).filter(([, units]) => units > 0).map(([name]) => name);
-              return installed.length ? installed : Object.keys(target.systems ?? {});
+              const union = [...new Set(candidates.flatMap((ship) => Object.keys(ship.systems ?? {})))];
+              return union.length ? union : Object.keys(actor?.systems ?? {});
             },
             systems: [...new Set(candidates.flatMap((ship) => Object.keys(ship.systems ?? {})))],
             power: precisionSettings.power,
@@ -1561,6 +1727,7 @@ const dispatch = async (action) => {
     if (!operationSession && !practiceSession) {
       walkthrough = advanceWalkthrough(walkthrough, { type: 'inspect', shipId: game.playerShipId, paused: view.paused }, game);
       renderWalkthrough();
+  syncOnboardingBanner();
     }
     const values = await pending;
     if (values) dispatch({ type: 'move', dx: values[0], dy: values[1] });
@@ -1730,7 +1897,7 @@ const applyCameraTransform = () => {
   });
   if (entries.length) {
     const offsets = fanOutOffsets(entries, markerFanOptions(document.body.classList.contains('classic') ? 'letters' : shipArtPref));
-    paintContactDensity(entries, win, rect, { mode: game.reimagined ? contactMode : 'full', offsets });
+    paintContactDensity(entries, win, rect, { mode: game.reimagined ? contactMode : 'full', offsets, preserveIds: game.playerShipId ? new Set([game.playerShipId]) : null });
   }
   drawPracticeZone();
   drawOperationBriefing();
@@ -1738,38 +1905,241 @@ const applyCameraTransform = () => {
   updateShipAudio();
 };
 
-const setCamera = (camera) => { view = { ...view, camera }; applyCameraTransform(); };
-const zoomBy = (factor) => { if (game?.reimagined) setCamera(zoomAt(view.camera, field(), 0.5, 0.5, factor)); };
-const recenter = () => { if (game?.reimagined) setCamera(centerOn(view.camera, field(), getShip(game, game.playerShipId))); };
+const setCamera = (camera) => {
+  if (replaySession) {
+    const rg = replaySession.cursor.game;
+    if (!rg?.reimagined) return;
+    const grid = rg.gridSize ?? GRID_SIZE;
+    const rect = getMapRect();
+    replaySession = {
+      ...replaySession,
+      camera: clampCamera({ ...camera, aspect: rect.width && rect.height ? rect.width / rect.height : undefined }, grid),
+    };
+    drawReplay();
+    return;
+  }
+  view = { ...view, camera };
+  applyCameraTransform();
+};
+const zoomBy = (factor) => {
+  const active = activeMapGame();
+  if (active?.reimagined) setCamera(zoomAt(activeCamera(), activeGrid(), 0.5, 0.5, factor));
+};
+const recenter = () => {
+  const active = activeMapGame();
+  if (active?.reimagined) setCamera(centerOn(activeCamera(), activeGrid(), getShip(active, active.playerShipId)));
+};
+
+const terrainTooltipText = (activeGame, point) => {
+  if (!activeGame?.reimagined || !activeGame.terrain?.length) return null;
+  let match = null;
+  for (const feature of activeGame.terrain) {
+    const dist = Math.hypot(point.x - feature.x, point.y - feature.y);
+    if (dist <= feature.radius && (!match || feature.radius < match.feature.radius)) {
+      match = { feature, dist };
+    }
+  }
+  if (!match) return null;
+  const { feature, dist } = match;
+  if (feature.type === 'ion-storm') {
+    const inCore = dist <= feature.radius * TERRAIN.ionStormCore;
+    return inCore
+      ? 'Ion Storm Core — jams weapons & radio, degrades shields'
+      : 'Ion Storm — jams radio & degrades shields (+15% miss)';
+  }
+  if (feature.type === 'asteroids') return `Asteroids — +${Math.round(TERRAIN.asteroidCoverMiss * 100)}% miss across cover, collision hazard`;
+  if (feature.type === 'nebula') return `Nebula — conceals hulls beyond ${TERRAIN.nebulaRevealRange}u`;
+  if (feature.type === 'relay') {
+    const holder = activeGame.held?.[feature.id] ?? null;
+    return `Relay Node — +${TERRAIN.relayPowerBonus} reactor power when held${holder ? ` (held by ${holder})` : ' (unclaimed)'}`;
+  }
+  return null;
+};
+
+const hideTerrainTooltip = () => {
+  const tip = document.querySelector('#terrain-tooltip');
+  if (tip && !tip.hidden) tip.hidden = true;
+};
+
+let mapPan = null;
+const startMapPan = (event) => {
+  const activeGame = replaySession ? replaySession.cursor.game : game;
+  if (!activeGame?.reimagined) return;
+  if (event.target.closest?.('#minimap, #camera-controls, #ship-menu, #map-legend, #focus-pill')) return;
+  const wantsPan = event.button === 2 || event.button === 1 || (event.button === 0 && spacePanHeld);
+  if (!wantsPan) return;
+  const activeCam = replaySession ? (replaySession.camera ?? makeCamera(activeGame.gridSize ?? GRID_SIZE)) : view.camera;
+  if (!activeCam) return;
+  event.preventDefault();
+  mapPan = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    startCam: { ...activeCam },
+    moved: false,
+  };
+  mapEl.setPointerCapture?.(event.pointerId);
+};
+
+mapEl.addEventListener('pointerdown', startMapPan);
+mapEl.addEventListener('contextmenu', (event) => {
+  const activeGame = replaySession ? replaySession.cursor.game : game;
+  if (activeGame?.reimagined) event.preventDefault();
+});
 
 mapEl.addEventListener('pointermove', (event) => {
-  if (!maintainedTowPair(game)) return;
-  const preview = document.querySelector('#tow-move-preview');
-  const rect = mapEl.getBoundingClientRect(), win = currentWindow();
-  if (!preview || !rect.width || !rect.height) return;
-  const move = maneuverTo(game, win.minX + ((event.clientX - rect.left) / rect.width) * win.width,
-    win.minY + ((event.clientY - rect.top) / rect.height) * win.height);
-  if (move) preview.textContent = maintainedMovePreview(game, move.dx, move.dy);
+  const activeGame = replaySession ? replaySession.cursor.game : game;
+  const rect = getMapRect();
+  const win = currentWindow();
+  if (mapPan && event.pointerId === mapPan.pointerId && activeGame?.reimagined && win && rect.width && rect.height) {
+    const dx = event.clientX - mapPan.startX;
+    const dy = event.clientY - mapPan.startY;
+    if (!mapPan.moved && Math.hypot(dx, dy) >= 4) {
+      mapPan.moved = true;
+      if (spacePanHeld) spacePanUsed = true;
+      mapEl.classList.add('panning');
+      hideTerrainTooltip();
+    }
+    if (mapPan.moved) {
+      const grid = activeGame.gridSize ?? GRID_SIZE;
+      const worldDx = (dx / rect.width) * win.width;
+      const worldDy = (dy / rect.height) * win.height;
+      setCamera(clampCamera({
+        ...mapPan.startCam,
+        cx: mapPan.startCam.cx - worldDx,
+        cy: mapPan.startCam.cy - worldDy,
+        follow: false,
+      }, grid));
+      return;
+    }
+  }
+  if (activeGame && win && rect.width && rect.height) {
+    if (!replaySession && maintainedTowPair(activeGame)) {
+      const preview = document.querySelector('#tow-move-preview');
+      if (preview) {
+        const pt = worldFromViewport((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height, win);
+        const move = maneuverTo(activeGame, pt.x, pt.y);
+        if (move) preview.textContent = maintainedMovePreview(activeGame, move.dx, move.dy);
+      }
+    }
+    const tip = document.querySelector('#terrain-tooltip');
+    if (tip) {
+      const blocked = Boolean(
+        !activeGame.reimagined
+        || mapEl.classList.contains('panning')
+        || document.querySelector('#ship-menu[open]')
+        || event.target.closest?.('.ship, .wreck, #ship-menu, #minimap, #camera-controls, #map-legend, #focus-pill'),
+      );
+      if (blocked) {
+        hideTerrainTooltip();
+      } else {
+        const pt = worldFromViewport((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height, win);
+        const text = terrainTooltipText(activeGame, pt);
+        if (text) {
+          if (tip.textContent !== text) tip.textContent = text;
+          tip.hidden = false;
+          const x = event.clientX - rect.left + 12;
+          const y = event.clientY - rect.top + 14;
+          const maxLeft = Math.max(4, rect.width - tip.offsetWidth - 6);
+          const maxTop = Math.max(4, rect.height - tip.offsetHeight - 6);
+          tip.style.left = `${Math.max(4, Math.min(x, maxLeft))}px`;
+          tip.style.top = `${Math.max(4, Math.min(y, maxTop))}px`;
+        } else {
+          hideTerrainTooltip();
+        }
+      }
+    }
+  }
 });
+const endMapPan = (event) => {
+  if (!mapPan || event.pointerId !== mapPan.pointerId) return;
+  const wasMoved = mapPan.moved;
+  mapPan = null;
+  mapEl.classList.remove('panning');
+  if (wasMoved) {
+    mapEl.dataset.suppressClick = '1';
+    setTimeout(() => { delete mapEl.dataset.suppressClick; }, 60);
+  }
+};
+mapEl.addEventListener('pointerup', endMapPan);
+mapEl.addEventListener('pointercancel', endMapPan);
+mapEl.addEventListener('pointerleave', hideTerrainTooltip);
 mapEl.addEventListener('wheel', (event) => {
-  if (!game?.reimagined) return;
+  const active = activeMapGame();
+  if (!active?.reimagined) return;
   event.preventDefault();
   const rect = mapEl.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   const vx = (event.clientX - rect.left) / rect.width;
   const vy = (event.clientY - rect.top) / rect.height;
-  setCamera(zoomAt(view.camera, field(), vx, vy, event.deltaY < 0 ? 1.2 : 1 / 1.2));
+  setCamera(zoomAt(activeCamera(), activeGrid(), vx, vy, event.deltaY < 0 ? 1.2 : 1 / 1.2));
 }, { passive: false });
+
+let lastCycledContactId = null;
+const focusContactOnMap = (ship, { openMenu = false } = {}) => {
+  if (!ship) return;
+  lastCycledContactId = ship.id;
+  if (game?.reimagined) {
+    setCamera(clampCamera({ ...view.camera, cx: ship.x, cy: ship.y, follow: ship.id === game.playerShipId }, field()));
+  }
+  if (openMenu) {
+    view = { ...view, contextShipId: ship.id, contextFromPicker: false, shipMenuTab: null, hoverShipId: null };
+    refresh();
+    return;
+  }
+  const btn = document.querySelector(`.ship[data-ship-id="${CSS.escape(ship.id)}"]`);
+  btn?.focus?.({ preventScroll: true });
+};
 
 document.addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (!game?.reimagined || sectorMode() || document.querySelector('dialog[open]')) return;
+  if (sectorMode() || document.querySelector('dialog[open]')) return;
   if (event.target.matches?.('input,select,textarea')) return;
-  const steps = { ArrowLeft: [-0.25, 0], ArrowRight: [0.25, 0], ArrowUp: [0, -0.25], ArrowDown: [0, 0.25] };
-  const step = steps[event.key];
-  if (!step) return;
-  event.preventDefault();
-  setCamera(panBy(view.camera, field(), step[0], step[1]));
+  const activeGame = replaySession ? replaySession.cursor.game : game;
+  if (activeGame?.reimagined) {
+    const steps = { ArrowLeft: [-0.25, 0], ArrowRight: [0.25, 0], ArrowUp: [0, -0.25], ArrowDown: [0, 0.25] };
+    const step = steps[event.key];
+    if (step) {
+      event.preventDefault();
+      const activeCam = replaySession ? (replaySession.camera ?? makeCamera(activeGame.gridSize ?? GRID_SIZE)) : view.camera;
+      setCamera(panBy(activeCam, activeGame.gridSize ?? GRID_SIZE, step[0], step[1]));
+      return;
+    }
+  }
+  if (!game || replaySession) return;
+  const actor = getShip(game, game.playerShipId);
+  if (!actor) return;
+  if (event.key === 'h' || event.key === 'H') {
+    event.preventDefault();
+    if (view.contextShipId) {
+      view = { ...view, contextShipId: null, shipMenuTab: null };
+      refresh();
+    }
+    focusContactOnMap(actor);
+    return;
+  }
+  if (event.key === 'e' || event.key === 'E') {
+    event.preventDefault();
+    const threats = game.ships
+      .filter((ship) => ship.status === 'active' && ship.faction !== actor.faction && ship.faction !== 'Neutral' && targetGeometryKnown(game, ship))
+      .sort((a, b) => distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id));
+    if (threats.length) focusContactOnMap(threats[0], { openMenu: Boolean(view.contextShipId) });
+    return;
+  }
+  if (event.key === 'n' || event.key === 'N') {
+    event.preventDefault();
+    const visible = game.ships
+      .filter((ship) => ship.status !== 'destroyed' && ship.id !== actor.id && targetGeometryKnown(game, ship))
+      .sort((a, b) => distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id));
+    if (!visible.length) return;
+    const currentId = view.contextShipId ?? document.activeElement?.closest?.('.ship[data-ship-id]')?.dataset.shipId ?? lastCycledContactId;
+    const idx = visible.findIndex((ship) => ship.id === currentId);
+    const delta = event.shiftKey ? -1 : 1;
+    const next = idx < 0
+      ? visible[delta > 0 ? 0 : visible.length - 1]
+      : visible[(idx + delta + visible.length) % visible.length];
+    focusContactOnMap(next, { openMenu: Boolean(view.contextShipId) });
+  }
 });
 
 const minimap = document.querySelector('#minimap');
@@ -1777,16 +2147,18 @@ let minimapDragging = false;
 const minimapCenter = (event) => {
   const rect = minimap.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
-  const grid = field();
+  const grid = activeGrid();
+  const cam = activeCamera();
+  if (!cam) return;
   setCamera(clampCamera({
-    ...view.camera,
+    ...cam,
     cx: ((event.clientX - rect.left) / rect.width) * grid,
     cy: ((event.clientY - rect.top) / rect.height) * grid,
     follow: false,
   }, grid));
 };
 minimap.addEventListener('pointerdown', (event) => {
-  if (!game?.reimagined) return;
+  if (!activeMapGame()?.reimagined) return;
   minimapDragging = true;
   minimap.setPointerCapture?.(event.pointerId);
   minimapCenter(event);
@@ -1801,6 +2173,19 @@ document.querySelector('#camera-center').addEventListener('click', () => recente
 
 /** The ruleset owns every expansion option, including hidden form values. */
 const isReimaginedSelected = () => document.querySelector('#ruleset').value === 'reimagined';
+const syncModeCards = () => {
+  const reimagined = isReimaginedSelected();
+  const activeMode = !reimagined
+    ? 'classic'
+    : document.querySelector('#campaign').checked
+      ? 'sector-campaign'
+      : document.querySelector('#realtime').checked
+        ? 'reimagined-realtime'
+        : 'reimagined-skirmish';
+  document.querySelectorAll('[data-mode-card]').forEach((card) => {
+    card.setAttribute('aria-pressed', String(card.dataset.modeCard === activeMode));
+  });
+};
 const syncRulesetAvailability = () => {
   const reimagined = isReimaginedSelected();
   const options = document.querySelector('#reimagined-options');
@@ -1819,6 +2204,7 @@ const syncRulesetAvailability = () => {
   const campaignNote = document.querySelector('#campaign-options-note');
   if (campaignNote) campaignNote.hidden = !campaignChecked;
   syncLoadoutAvailability();
+  syncModeCards();
 };
 
 /**
@@ -1838,35 +2224,96 @@ let loadoutDraft = freshLoadoutDraft();
 
 const LOADOUT_FACTIONS = ['Federation', 'Axis', 'Bloc', 'Cabal'];
 const LOADOUT_CLASS_LABELS = { cruiser: 'Cruiser', scout: 'Scout', interceptor: 'Interceptor', artillery: 'Artillery', carrier: 'Carrier' };
+const LOADOUT_CLASS_ROLES = {
+  'battle-cruiser': 'Flagship',
+  cruiser: 'Line warship',
+  scout: 'Fast recon',
+  interceptor: 'Glass raider',
+  artillery: 'Long-range fire',
+  carrier: 'Drones & boarding',
+};
+
+const loadoutClassBadge = (kind) => {
+  const tpl = SHIP_TEMPLATES[kind];
+  if (!tpl) return '';
+  const role = LOADOUT_CLASS_ROLES[kind] ?? tpl.className;
+  const stats = kind === 'carrier'
+    ? `Shd ${tpl.shields} · Crew ${tpl.crew} · Trp ${tpl.systems.transporter}`
+    : `Shd ${tpl.shields} · Eng ${tpl.systems.engines} · Phs ${tpl.systems.phasers}`;
+  return `${role} · ${stats}`;
+};
+
+const setStepperDisabled = (button, disabled, fallbackButton) => {
+  if (!button) return;
+  const hadFocus = document.activeElement === button;
+  button.disabled = disabled;
+  if (hadFocus && disabled && fallbackButton && !fallbackButton.disabled) {
+    fallbackButton.focus({ preventScroll: true });
+  }
+};
 
 const renderLoadoutPanel = () => {
   const budgetsRoot = document.querySelector('#loadout-budgets');
   const fleetRoot = document.querySelector('#loadout-fleet');
   const summary = document.querySelector('#loadout-summary');
   if (!budgetsRoot || !fleetRoot || !summary) return;
-  // Only the alliances actually fighting get a budget row (round 19b).
-  budgetsRoot.innerHTML = LOADOUT_FACTIONS.filter((faction) => loadoutDraft.factions.includes(faction)).map((faction) => {
+  // Reconcile budget rows in-place so keyboard focus never drops off -/+ steppers.
+  const activeFactions = LOADOUT_FACTIONS.filter((faction) => loadoutDraft.factions.includes(faction));
+  const existingBudgetRows = new Map([...budgetsRoot.querySelectorAll('[data-budget-row]')].map((row) => [row.dataset.budgetRow, row]));
+  const keptFactions = new Set(activeFactions);
+  for (const [faction, row] of existingBudgetRows) {
+    if (!keptFactions.has(faction)) row.remove();
+  }
+  activeFactions.forEach((faction, index) => {
     const budget = loadoutDraft.budgets[faction] ?? LOADOUT.budget;
-    return `<div class="loadout-row"><span class="loadout-label ${faction}">${faction} budget</span>`
-      + `<button type="button" class="secondary tiny" data-budget-faction="${faction}" data-budget-delta="-1"${budget <= LOADOUT.minBudget ? ' disabled' : ''} aria-label="Lower ${faction} budget">&minus;</button>`
-      + `<b>${budget}</b>`
-      + `<button type="button" class="secondary tiny" data-budget-faction="${faction}" data-budget-delta="1"${budget >= LOADOUT.maxBudget ? ' disabled' : ''} aria-label="Raise ${faction} budget">+</button></div>`;
-  }).join('');
+    let row = existingBudgetRows.get(faction);
+    if (!row) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = `<div class="loadout-row" data-budget-row="${faction}"><span class="loadout-label ${faction}">${faction} budget</span>`
+        + `<button type="button" class="secondary tiny" data-budget-faction="${faction}" data-budget-delta="-1" aria-label="Lower ${faction} budget">&minus;</button>`
+        + `<b>${budget}</b>`
+        + `<button type="button" class="secondary tiny" data-budget-faction="${faction}" data-budget-delta="1" aria-label="Raise ${faction} budget">+</button></div>`;
+      row = tpl.content.firstElementChild;
+    }
+    const downBtn = row.querySelector('[data-budget-delta="-1"]');
+    const upBtn = row.querySelector('[data-budget-delta="1"]');
+    const countEl = row.querySelector('b');
+    if (countEl && countEl.textContent !== String(budget)) countEl.textContent = String(budget);
+    setStepperDisabled(downBtn, budget <= LOADOUT.minBudget, upBtn);
+    setStepperDisabled(upBtn, budget >= LOADOUT.maxBudget, downBtn);
+    const targetPos = budgetsRoot.children[index];
+    if (targetPos !== row) budgetsRoot.insertBefore(row, targetPos ?? null);
+  });
+
   const budget = loadoutDraft.budgets.Federation ?? LOADOUT.budget;
   const spent = fleetCost(loadoutDraft.fleet);
   const hulls = fleetHulls(loadoutDraft.fleet);
-  const flagshipRow = `<div class="loadout-row"><span class="loadout-label">Battle cruiser <i>flagship · ${LOADOUT.costs['battle-cruiser']} pts</i></span><b>1</b><span class="loadout-fixed">required</span></div>`;
-  const rows = LOADOUT.classOrder.filter((kind) => kind !== 'battle-cruiser').map((kind) => {
-    const label = LOADOUT_CLASS_LABELS[kind];
+  if (!fleetRoot.querySelector('[data-class-row="battle-cruiser"]')) {
+    const flagshipRow = `<div class="loadout-row" data-class-row="battle-cruiser"><span class="loadout-label">Battle cruiser <i>flagship · ${LOADOUT.costs['battle-cruiser']} pts</i><span class="loadout-role">${escapeHtml(loadoutClassBadge('battle-cruiser'))}</span></span><b>1</b><span class="loadout-fixed">required</span></div>`;
+    const rows = LOADOUT.classOrder.filter((kind) => kind !== 'battle-cruiser').map((kind) => {
+      const label = LOADOUT_CLASS_LABELS[kind];
+      const count = loadoutDraft.fleet[kind] ?? 0;
+      const cost = LOADOUT.costs[kind];
+      return `<div class="loadout-row" data-class-row="${kind}"><span class="loadout-label">${label} <i>${cost} pt${cost === 1 ? '' : 's'}</i><span class="loadout-role">${escapeHtml(loadoutClassBadge(kind))}</span></span>`
+        + `<button type="button" class="secondary tiny" data-loadout-class="${kind}" data-class-delta="-1" aria-label="Fewer ${label}s">&minus;</button>`
+        + `<b>${count}</b>`
+        + `<button type="button" class="secondary tiny" data-loadout-class="${kind}" data-class-delta="1" aria-label="More ${label}s">+</button></div>`;
+    }).join('');
+    fleetRoot.innerHTML = `<p class="menu-sub">Your Federation fleet</p>${flagshipRow}${rows}`;
+  }
+  for (const kind of LOADOUT.classOrder.filter((entry) => entry !== 'battle-cruiser')) {
+    const row = fleetRoot.querySelector(`[data-class-row="${kind}"]`);
+    if (!row) continue;
     const count = loadoutDraft.fleet[kind] ?? 0;
     const cost = LOADOUT.costs[kind];
     const full = spent + cost > budget || hulls >= LOADOUT.maxHulls;
-    return `<div class="loadout-row"><span class="loadout-label">${label} <i>${cost} pt${cost === 1 ? '' : 's'}</i></span>`
-      + `<button type="button" class="secondary tiny" data-loadout-class="${kind}" data-class-delta="-1"${count <= 0 ? ' disabled' : ''} aria-label="Fewer ${label}s">&minus;</button>`
-      + `<b>${count}</b>`
-      + `<button type="button" class="secondary tiny" data-loadout-class="${kind}" data-class-delta="1"${full ? ' disabled' : ''} aria-label="More ${label}s">+</button></div>`;
-  }).join('');
-  fleetRoot.innerHTML = `<p class="menu-sub">Your Federation fleet</p>${flagshipRow}${rows}`;
+    const downBtn = row.querySelector('[data-class-delta="-1"]');
+    const upBtn = row.querySelector('[data-class-delta="1"]');
+    const countEl = row.querySelector('b');
+    if (countEl && countEl.textContent !== String(count)) countEl.textContent = String(count);
+    setStepperDisabled(downBtn, count <= 0, upBtn);
+    setStepperDisabled(upBtn, full, downBtn);
+  }
   summary.textContent = `Federation spends ${spent} of ${budget} points · ${hulls} of ${LOADOUT.maxHulls} hulls`;
 };
 
@@ -1929,9 +2376,42 @@ document.querySelector('#loadout-xanadu').addEventListener('change', (event) => 
   syncXanaduScenarioGate();
 });
 
-// The stepper buttons live in re-rendered markup, so clicks are delegated on the
-// dialog; they are type="button", so none of them submits the form.
+// The stepper buttons and mode cards live in the setup dialog; they are
+// type="button", so none of them submits the form.
 document.querySelector('#new-game-dialog').addEventListener('click', (event) => {
+  const modeCard = event.target.closest('[data-mode-card]');
+  if (modeCard) {
+    const mode = modeCard.dataset.modeCard;
+    if (mode === 'operations-practice') {
+      const practice = document.querySelector('#new-game-dialog .practice-entry');
+      if (practice) {
+        practice.open = true;
+        practice.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        practice.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const ruleset = document.querySelector('#ruleset');
+    const campaignEl = document.querySelector('#campaign');
+    const realtimeEl = document.querySelector('#realtime');
+    if (mode === 'classic') {
+      ruleset.value = 'classic';
+    } else if (mode === 'reimagined-skirmish') {
+      ruleset.value = 'reimagined';
+      campaignEl.checked = false;
+      realtimeEl.checked = false;
+    } else if (mode === 'reimagined-realtime') {
+      ruleset.value = 'reimagined';
+      campaignEl.checked = false;
+      realtimeEl.checked = true;
+    } else if (mode === 'sector-campaign') {
+      ruleset.value = 'reimagined';
+      campaignEl.checked = true;
+      realtimeEl.checked = false;
+    }
+    syncRulesetAvailability();
+    return;
+  }
   const budgetButton = event.target.closest('[data-budget-delta]');
   if (budgetButton) {
     nudgeBudget(budgetButton.dataset.budgetFaction, Number(budgetButton.dataset.budgetDelta));
@@ -1954,7 +2434,14 @@ document.addEventListener('click', (event) => {
   if (!control || control.closest('#guide-dialog')) return;
   event.preventDefault();
   event.stopPropagation();
-  help.open({ control, anchor: control.dataset.guideSection || control.getAttribute('href') });
+  const anchor = control.dataset.guideSection || control.getAttribute('href');
+  if (anchor) {
+    const search = document.querySelector('#guide-search');
+    if (search && search.value) search.value = '';
+    if (guideScopeFilter !== 'all') guideScopeFilter = 'all';
+    filterGuide();
+  }
+  help.open({ control, anchor });
 }, true);
 
 document.querySelector('#new-game').addEventListener('click', whenPlaybackUnlocked(playbackLocked, () => {
@@ -2024,7 +2511,8 @@ const showOperationGame = (next) => {
   document.querySelector('#operation-panel').focus();
 };
 document.querySelector('#operation-start').addEventListener('click', () => {
-  if (practiceSession || operationSession || playbackLocked() || help.active || newGameDialog.open) return;
+  if (practiceSession || operationSession || playbackLocked() || help.active) return;
+  if (newGameDialog.open) newGameDialog.close();
   // The existing save stays untouched throughout the isolated operation.
   operationSession = { version: 1, resume: { game, campaign, view, precisionSettings, sectorSelection, walkthrough } };
   showOperationGame(createOperationGame());
@@ -2060,7 +2548,7 @@ document.querySelector('#operation-panel').addEventListener('click', async (even
     ({ game, campaign, view, precisionSettings, sectorSelection, walkthrough } = resume);
     if (game) primeMoveMemory(game);
     refresh({ persist: false });
-    document.querySelector('#operation-start').focus();
+    document.querySelector('#new-game').focus();
     if (game && isSpectator(game)) spectate();
   }
 });
@@ -2090,6 +2578,7 @@ document.addEventListener('click', async (event) => {
   }
   walkthrough = advanceWalkthrough(walkthrough, { type: action, paused: view.paused, shipId: game.playerShipId, actionId: walkthrough.actionId }, game);
   renderWalkthrough();
+  syncOnboardingBanner();
   if (action === 'locate') refresh();
   if (action === 'start') document.querySelector('#walkthrough-panel').focus();
 });
@@ -2319,16 +2808,31 @@ let scanlinesPref = true;
 try { scanlinesPref = localStorage.getItem(SCANLINES_KEY) !== 'off'; } catch { /* ignore */ }
 const applyScanlines = (enabled) => {
   document.body.classList.toggle('no-scanlines', !enabled);
-  const toggle = document.querySelector('#scanlines-toggle');
-  if (toggle) toggle.checked = enabled;
+  for (const selector of ['#scanlines-toggle', '#display-scanlines']) {
+    const toggle = document.querySelector(selector);
+    if (toggle) toggle.checked = enabled;
+  }
 };
 document.addEventListener('change', (event) => {
-  if (event.target?.id !== 'scanlines-toggle') return;
+  if (!['scanlines-toggle', 'display-scanlines'].includes(event.target?.id)) return;
   scanlinesPref = event.target.checked;
   try { localStorage.setItem(SCANLINES_KEY, scanlinesPref ? 'on' : 'off'); } catch { /* ignore */ }
   applyScanlines(scanlinesPref);
 });
 applyScanlines(scanlinesPref);
+
+// Close the topbar Display popover when clicking outside or pressing Escape.
+document.addEventListener('click', (event) => {
+  const menu = document.querySelector('#display-menu');
+  if (menu?.open && !menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener('keydown', (event) => {
+  const menu = document.querySelector('#display-menu');
+  if (event.key === 'Escape' && menu?.open) {
+    menu.open = false;
+    menu.querySelector('summary')?.focus?.({ preventScroll: true });
+  }
+});
 
 const applyArt = (value) => {
   document.querySelector('#art-toggle').textContent = `Ship art: ${value}`;
@@ -2447,6 +2951,45 @@ document.querySelector('#chronicle-toggle').addEventListener('click', () => {
   renderChroniclePanel();
 });
 
+const copyTextSafe = async (text, sourceEl = null) => {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* fallback for plain HTTP LAN */ }
+  }
+  try {
+    if (sourceEl && !sourceEl.hidden && typeof sourceEl.select === 'function') {
+      sourceEl.focus();
+      sourceEl.select();
+      if (document.execCommand?.('copy')) return true;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.append(area);
+    area.select();
+    const ok = Boolean(document.execCommand?.('copy'));
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+};
+
+const flashCopyButton = (button, ok, idleLabel) => {
+  if (!button) return;
+  button.textContent = ok ? 'Copied' : 'Select & copy';
+  clearTimeout(button._copyTimer);
+  button._copyTimer = setTimeout(() => { button.textContent = idleLabel; }, 1800);
+};
+
+document.querySelector('#chronicle-copy')?.addEventListener('click', async (event) => {
+  const text = chronicleText(composedChronicle());
+  const exportEl = document.querySelector('#chronicle-text');
+  if (exportEl && exportEl.value !== text) exportEl.value = text;
+  const ok = await copyTextSafe(text, exportEl);
+  flashCopyButton(event.currentTarget, ok, 'Copy text');
+});
+
 document.querySelector('#chronicle-download').addEventListener('click', () => {
   const composed = composedChronicle();
   const blob = new Blob([chronicleText(composed)], { type: 'text/plain;charset=utf-8' });
@@ -2512,13 +3055,39 @@ document.querySelector('#replay-verify').addEventListener('click', async () => {
 
 const replayPanelEl = () => document.querySelector('#replay-panel');
 
+const analyzeReplayTimeline = (artifact) => {
+  let cursor = openReplay({ seed: artifact.seed, options: artifact.options, entries: artifact.entries, battleId: artifact.battleId });
+  let prevAlive = new Map(cursor.game.ships.map((ship) => [ship.id, ship]));
+  const lossTicks = [];
+  let maxTurn = cursor.game.turn;
+  while (!replayDone(cursor)) {
+    cursor = advanceReplay(cursor);
+    maxTurn = Math.max(maxTurn, cursor.game.turn);
+    for (const ship of cursor.game.ships) {
+      const before = prevAlive.get(ship.id);
+      if (before && before.status !== 'destroyed' && before.status !== 'surrendered'
+        && (ship.status === 'destroyed' || ship.status === 'surrendered')) {
+        lossTicks.push({
+          stardate: cursor.game.turn,
+          faction: ship.faction,
+          label: `Stardate ${cursor.game.turn}: ${ship.name} (${ship.faction}) ${ship.status}`,
+        });
+      }
+    }
+    prevAlive = new Map(cursor.game.ships.map((ship) => [ship.id, ship]));
+  }
+  return { totalStardates: Math.max(1, maxTurn), lossTicks };
+};
+
 const drawReplay = () => {
-  renderGame(replaySession.cursor.game, {
+  const rg = replaySession.cursor.game;
+  const cam = rg?.reimagined ? activeCamera() : null;
+  renderGame(rg, {
     // The live war's journal, command history and round playback are NOT carried into
     // a replay: showing this war's journal over another war's map would attribute one
     // war's events to another, which is the exact fabrication the chronicle's tier
-    // labels exist to prevent. The camera is released so the whole field fits.
-    ...view, entries: [], camera: null, journal: null, commandHistory: [], roundPlayback: null,
+    // labels exist to prevent. Reimagined replays keep their own pan/zoom camera.
+    ...view, entries: [], camera: cam, journal: null, commandHistory: [], roundPlayback: null,
     terminalEvent: null, terminalGroup: null,
     terrainArt, terrainBoundaries, contactMode,
     report: { title: 'Replay', lines: [replaySession.note] },
@@ -2536,7 +3105,26 @@ const renderReplayPanel = () => {
   const progress = replayProgress(replaySession.cursor);
   document.querySelector('#replay-panel-note').textContent = replaySession.note;
   document.querySelector('#replay-progress').textContent = `Stardate ${progress.stardate} · ${progress.applied} of ${progress.total} commands re-applied`
+    + (replaySession.totalStardates > 1 ? ` · timeline ${progress.stardate}/${replaySession.totalStardates}` : '')
     + (progress.done ? (progress.exhausted ? ' · stopped at the step budget, so this replay is incomplete' : ` · war ended: ${progress.outcome}`) : '');
+  const scrubber = document.querySelector('#replay-scrubber');
+  if (scrubber) {
+    scrubber.min = '1';
+    scrubber.max = String(Math.max(1, replaySession.totalStardates));
+    scrubber.value = String(Math.min(replaySession.totalStardates, Math.max(1, progress.stardate)));
+    scrubber.disabled = replaySession.totalStardates <= 1;
+  }
+  const ticksEl = document.querySelector('#replay-ticks');
+  if (ticksEl && ticksEl.dataset.replayKey !== replaySession.timelineKey) {
+    ticksEl.dataset.replayKey = replaySession.timelineKey;
+    const span = Math.max(1, replaySession.totalStardates - 1);
+    ticksEl.innerHTML = (replaySession.lossTicks ?? []).map((tick) => {
+      const pct = Math.max(0, Math.min(100, ((tick.stardate - 1) / span) * 100));
+      return `<span class="replay-tick ${escapeHtml(tick.faction)}" style="left:${pct.toFixed(2)}%" title="${escapeHtml(tick.label)}"></span>`;
+    }).join('');
+  }
+  const back = document.querySelector('#replay-back');
+  if (back) back.disabled = progress.stardate <= 1;
   const play = document.querySelector('#replay-play');
   play.textContent = replaySession.playing ? 'Pause' : 'Play';
   play.setAttribute('aria-pressed', String(replaySession.playing));
@@ -2568,16 +3156,23 @@ const setReplayPlaying = (playing) => {
 
 const startReplay = (artifact, note) => {
   stopReplayTimer();
+  const cursor = openReplay({ seed: artifact.seed, options: artifact.options, entries: artifact.entries, battleId: artifact.battleId });
+  const timeline = analyzeReplayTimeline(artifact);
   replaySession = {
     artifact,
-    cursor: openReplay({ seed: artifact.seed, options: artifact.options, entries: artifact.entries, battleId: artifact.battleId }),
+    cursor,
     playing: false,
     timer: null,
     note,
+    camera: null,
+    totalStardates: timeline.totalStardates,
+    lossTicks: timeline.lossTicks,
+    timelineKey: `${artifact.seed}:${artifact.entries.length}:${timeline.totalStardates}:${timeline.lossTicks.length}`,
   };
   // Paused at the opening, never auto-playing: a shared link should not start moving
   // the map before the player has read what it is.
   syncSimLoop();
+  syncOnboardingBanner();
   renderReplayPanel();
   redraw();
 };
@@ -2595,6 +3190,22 @@ const exitReplay = () => {
   refresh({ persist: true });
 };
 
+document.querySelector('#replay-back')?.addEventListener('click', () => {
+  if (!replaySession) return;
+  setReplayPlaying(false);
+  const target = Math.max(1, replaySession.cursor.game.turn - 1);
+  replaySession = { ...replaySession, cursor: seekReplay(replaySession.cursor, target) };
+  drawReplay();
+  renderReplayPanel();
+});
+document.querySelector('#replay-scrubber')?.addEventListener('input', (event) => {
+  if (!replaySession) return;
+  setReplayPlaying(false);
+  const target = Math.max(1, Math.min(replaySession.totalStardates, Number(event.target.value) || 1));
+  replaySession = { ...replaySession, cursor: seekReplay(replaySession.cursor, target) };
+  drawReplay();
+  renderReplayPanel();
+});
 document.querySelector('#replay-step').addEventListener('click', () => {
   if (!replaySession) return;
   setReplayPlaying(false);
@@ -2625,8 +3236,10 @@ document.querySelector('#replay-share-make').addEventListener('click', async () 
   const field = document.querySelector('#replay-link');
   const note = document.querySelector('#replay-share-note');
   if (!game) return;
+  const copyBtn = document.querySelector('#replay-share-copy');
   if (!actionLog.entries.length) {
     field.hidden = true;
+    if (copyBtn) copyBtn.hidden = true;
     note.hidden = false;
     note.textContent = 'No commands have been issued in this war yet, so there is nothing to share.';
     return;
@@ -2644,13 +3257,17 @@ document.querySelector('#replay-share-make').addEventListener('click', async () 
   field.hidden = false;
   field.value = window.location.href;
   field.select();
+  if (copyBtn) copyBtn.hidden = false;
   const warnings = replayShareWarnings(artifact);
   note.hidden = false;
-  // navigator.clipboard is deliberately not used: like crypto.randomUUID it needs a
-  // secure context, and server.js serves plain HTTP, so it is undefined for anyone
-  // playing from another device on the LAN. The address bar plus a selectable field
-  // works everywhere.
   note.textContent = `${warnings.length ? `${warnings.join(' ')} ` : ''}The link is ${encoded.length} characters, is now in the address bar, and is selected above so you can copy it. It carries the seed and every command — not the outcome — so anyone holding it can read what you ordered, and can watch the war play out.`;
+});
+
+document.querySelector('#replay-share-copy')?.addEventListener('click', async (event) => {
+  const field = document.querySelector('#replay-link');
+  if (!field?.value) return;
+  const ok = await copyTextSafe(field.value, field);
+  flashCopyButton(event.currentTarget, ok, 'Copy link');
 });
 
 /**
@@ -2710,6 +3327,7 @@ document.querySelector('#boundaries-toggle').addEventListener('click', () => {
   try { localStorage.setItem(BOUNDARIES_KEY, terrainBoundaries ? 'strong' : 'quiet'); } catch { /* optional */ }
   applyTerrainPreferences(); redraw();
 });
+const PANEL_STATE_KEY = 'argonaut-web-panels-v1';
 const panelState = {
   journal: true,
   objective: true,
@@ -2719,8 +3337,37 @@ const panelState = {
   focus: false,
 };
 let preFocusPanels = null;
+try {
+  const savedPanels = JSON.parse(localStorage.getItem(PANEL_STATE_KEY));
+  if (savedPanels && typeof savedPanels === 'object') {
+    for (const key of ['journal', 'objective', 'report', 'console', 'focus']) {
+      if (typeof savedPanels[key] === 'boolean') panelState[key] = savedPanels[key];
+    }
+    if (savedPanels.preFocusPanels && typeof savedPanels.preFocusPanels === 'object') {
+      preFocusPanels = {
+        journal: savedPanels.preFocusPanels.journal !== false,
+        objective: savedPanels.preFocusPanels.objective !== false,
+        report: savedPanels.preFocusPanels.report !== false,
+        console: savedPanels.preFocusPanels.console !== false,
+      };
+    }
+  }
+} catch { /* optional UI preference */ }
 
-const syncPanelChrome = () => {
+const persistPanelState = () => {
+  try {
+    localStorage.setItem(PANEL_STATE_KEY, JSON.stringify({
+      journal: panelState.journal,
+      objective: panelState.objective,
+      report: panelState.report,
+      console: panelState.console,
+      focus: panelState.focus,
+      preFocusPanels,
+    }));
+  } catch { /* optional UI preference */ }
+};
+
+const syncPanelChrome = ({ persist = false } = {}) => {
   cachedMapRect = null;
   document.body.classList.toggle('hide-journal', !panelState.journal);
   document.body.classList.toggle('hide-objective', !panelState.objective);
@@ -2745,19 +3392,23 @@ const syncPanelChrome = () => {
     focusButton.setAttribute('aria-pressed', String(panelState.focus));
     focusButton.textContent = panelState.focus ? 'Exit focus' : 'Focus';
   }
+  const focusPill = document.querySelector('#focus-pill');
+  if (focusPill) focusPill.hidden = !panelState.focus || sectorMode();
+  syncOnboardingBanner();
+  if (persist) persistPanelState();
 };
 
 const showPanel = (key) => {
   if (!panelState[key]) {
     panelState[key] = true;
-    syncPanelChrome();
+    syncPanelChrome({ persist: true });
   }
 };
 
 const togglePanel = (key) => {
   if (!(key in panelState)) return;
   panelState[key] = !panelState[key];
-  syncPanelChrome();
+  syncPanelChrome({ persist: true });
 };
 
 const toggleLegend = (force) => {
@@ -2788,10 +3439,22 @@ const toggleFocusMode = () => {
     panelState.focus = false;
     preFocusPanels = null;
   }
-  syncPanelChrome();
+  syncPanelChrome({ persist: true });
 };
 
 document.addEventListener('click', (event) => {
+  const focusPillBtn = event.target.closest('[data-focus-pill]');
+  if (focusPillBtn) {
+    const action = focusPillBtn.dataset.focusPill;
+    if (action === 'exit') toggleFocusMode();
+    else if (action === 'pause') setPaused(!view.paused);
+    else if (action === 'speed') {
+      const steps = REALTIME.speedSteps;
+      const idx = Math.max(0, steps.indexOf(view.speed ?? 1));
+      setSpeed(steps[(idx + 1) % steps.length]);
+    } else if (action === 'legend') toggleLegend();
+    return;
+  }
   const panelToggle = event.target.closest('[data-panel-toggle]');
   if (panelToggle) {
     togglePanel(panelToggle.dataset.panelToggle);
@@ -2811,6 +3474,97 @@ document.addEventListener('click', (event) => {
   }
   if (event.target.closest('[data-spectator-action="skip-end"]')) {
     skipSpectatorToEnd();
+    return;
+  }
+  const onboardingBtn = event.target.closest('[data-onboarding]');
+  if (onboardingBtn) {
+    const choice = onboardingBtn.dataset.onboarding;
+    onboardingDismissed = true;
+    try { localStorage.setItem(ONBOARDING_KEY, '1'); } catch { /* optional */ }
+    syncOnboardingBanner();
+    if (choice === 'hints' && game && !practiceSession && !operationSession && !playbackLocked()) {
+      walkthrough = advanceWalkthrough(walkthrough, { type: 'start' }, game);
+      renderWalkthrough();
+    } else if (choice === 'practice' && !practiceSession && !operationSession && !playbackLocked()) {
+      document.querySelector('#new-game')?.click();
+      const practice = document.querySelector('#new-game-dialog .practice-entry');
+      if (practice) {
+        practice.open = true;
+        practice.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        practice.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+      }
+    }
+  }
+});
+
+let guideScopeFilter = 'all';
+const filterGuide = () => {
+  const dialog = document.querySelector('#guide-dialog');
+  if (!dialog) return;
+  const query = (document.querySelector('#guide-search')?.value ?? '').trim().toLowerCase();
+  dialog.querySelectorAll('[data-guide-scope-filter]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.guideScopeFilter === guideScopeFilter));
+  });
+  const sections = [...dialog.querySelectorAll('.guide-body > section')];
+  let shown = 0;
+  const hiddenIds = new Set();
+  for (const section of sections) {
+    const scope = section.dataset.guideSectionScope || 'both';
+    const scopeMatch = guideScopeFilter === 'all' || (guideScopeFilter === 'classic' ? scope !== 'reimagined' : true);
+    let hasVisibleTableRow = false;
+    section.querySelectorAll('table[data-guide-scope]').forEach((table) => {
+      const scopes = (table.dataset.guideScope || '').split(/\s+/);
+      const tableScopeOk = guideScopeFilter === 'all' || scopes.includes(guideScopeFilter);
+      const wrap = table.closest('.guide-table-wrap') ?? table;
+      if (!tableScopeOk) {
+        wrap.hidden = true;
+        return;
+      }
+      wrap.hidden = false;
+      const rows = [...table.querySelectorAll('tbody tr')];
+      let rowHits = 0;
+      for (const row of rows) {
+        const hit = !query || row.textContent.toLowerCase().includes(query);
+        row.hidden = !hit;
+        if (hit) rowHits += 1;
+      }
+      if (query && rows.length && rowHits === 0) wrap.hidden = true;
+      else if (rowHits > 0) hasVisibleTableRow = true;
+    });
+    const textMatch = !query || hasVisibleTableRow || section.textContent.toLowerCase().includes(query);
+    const visible = scopeMatch && textMatch;
+    section.hidden = !visible;
+    if (visible) shown += 1;
+    else {
+      if (section.id) hiddenIds.add(section.id);
+      section.querySelectorAll('[id]').forEach((el) => hiddenIds.add(el.id));
+    }
+  }
+  dialog.querySelectorAll('.guide-nav a[href^="#"]').forEach((link) => {
+    const id = link.getAttribute('href').slice(1);
+    link.classList.toggle('guide-nav-dim', hiddenIds.has(id));
+  });
+  const status = document.querySelector('#guide-search-status');
+  if (status) {
+    if (!query && guideScopeFilter === 'all') status.textContent = '';
+    else if (shown === 0) status.textContent = query ? `No sections match "${query}"` : 'No matching sections';
+    else status.textContent = `Showing ${shown} of ${sections.length} sections`;
+  }
+};
+document.querySelector('#guide-search')?.addEventListener('input', filterGuide);
+document.querySelector('#guide-dialog')?.addEventListener('click', (event) => {
+  const scopeBtn = event.target.closest('[data-guide-scope-filter]');
+  if (scopeBtn) {
+    guideScopeFilter = scopeBtn.dataset.guideScopeFilter;
+    filterGuide();
+    return;
+  }
+  const navLink = event.target.closest('.guide-nav a[href^="#"]');
+  if (navLink?.classList.contains('guide-nav-dim')) {
+    const search = document.querySelector('#guide-search');
+    if (search) search.value = '';
+    guideScopeFilter = 'all';
+    filterGuide();
   }
 });
 
