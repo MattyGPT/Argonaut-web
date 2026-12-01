@@ -27,6 +27,7 @@ import {
   REIMAGINED_GRID_SIZE,
   REIMAGINED_SELF_DESTRUCT_SCALE,
   SCAR,
+  SCENARIOS,
   SCENARIO_IDS,
   SENSORS,
   SHIP_NAMES,
@@ -41,6 +42,7 @@ import {
   TERRAIN,
   TRACTOR_PULL_PER_UNIT,
   VENDETTA,
+  VOLATILE,
   XANADU_POSITION,
 } from './constants.js';
 import { createRng } from './rng.js';
@@ -551,29 +553,88 @@ const TERRAIN_MAX_ATTEMPTS = 400;
  * bounds, edge clear of Xanadu, minimum center separation); the pair is re-drawn
  * until both endpoints satisfy them.
  */
-const placeRelays = (rng, gridSize, xanadu, features) => {
+const placeRelays = (rng, gridSize, xanadu, features, count = TERRAIN.relayCount, extraSeed = null) => {
   const edge = TERRAIN.edgeMargin;
   const radius = TERRAIN.relayRadius;
-  const clear = (point) => point.x >= edge && point.x <= gridSize - edge
+  const clear = (point, existing = features, minSep = TERRAIN.minSeparation) => point.x >= edge && point.x <= gridSize - edge
     && point.y >= edge && point.y <= gridSize - edge
     && distance(point, xanadu) >= radius + TERRAIN.xanaduClearance
-    && features.every((other) => distance(point, other) >= TERRAIN.minSeparation);
+    && existing.every((other) => distance(point, other) >= minSep);
+  let relays = [];
   for (let attempt = 0; attempt < TERRAIN_MAX_ATTEMPTS; attempt += 1) {
     const first = { x: rng.integer(edge, gridSize - edge), y: rng.integer(edge, gridSize - edge) };
     const second = { x: 2 * xanadu.x - first.x, y: 2 * xanadu.y - first.y };
     if (!clear(first) || !clear(second)) continue;
-    return [first, second].map((point, index) => ({
+    relays = [first, second].map((point, index) => ({
       id: `relay-${index + 1}`,
       type: 'relay',
       x: point.x,
       y: point.y,
       radius,
     }));
+    break;
   }
-  return [];
+  if (count > relays.length) {
+    // Extra relays (e.g. `relay-dominance` 3rd node) draw on their own seeded
+    // sub-stream so default 2-relay terrain stays byte-identical.
+    const extraRng = createRng(`${extraSeed ?? 'sector'}:relays-extra`);
+    const combined = [...features, ...relays];
+    while (relays.length < count) {
+      let placed = null;
+      for (const sep of [TERRAIN.minSeparation, radius * 2, 0]) {
+        for (let attempt = 0; attempt < TERRAIN_MAX_ATTEMPTS; attempt += 1) {
+          const candidate = { x: extraRng.integer(edge, gridSize - edge), y: extraRng.integer(edge, gridSize - edge) };
+          if (!clear(candidate, combined, sep)) continue;
+          placed = {
+            id: `relay-${relays.length + 1}`,
+            type: 'relay',
+            x: candidate.x,
+            y: candidate.y,
+            radius,
+          };
+          break;
+        }
+        if (placed) break;
+      }
+      if (!placed) break;
+      relays.push(placed);
+      combined.push(placed);
+    }
+  }
+  return relays;
 };
 
-const generateTerrain = (seed, gridSize, xanadu) => {
+/**
+ * Deterministic Solar Flare schedule for opt-in Volatile Space (Stream 5).
+ * Fires every 7-9 stardates and is telegraphed 2 stardates ahead so captains
+ * can anticipate shield-regen pauses and +4u ion storm ring surges.
+ */
+export const solarFlareForTurn = (seed, turn = 1, prior = null) => {
+  const [minStep, maxStep] = VOLATILE.flareInterval;
+  let cycle = prior?.cycle ?? 0;
+  let nextTurn = prior?.nextTurn ?? null;
+  if (nextTurn === null) {
+    nextTurn = createRng(`${seed}:volatile:flare:${cycle}`).integer(minStep, maxStep);
+  }
+  while (turn > nextTurn) {
+    cycle += 1;
+    nextTurn += createRng(`${seed}:volatile:flare:${cycle}`).integer(minStep, maxStep);
+  }
+  const warningTurn = Math.max(1, nextTurn - VOLATILE.flareWarningLead);
+  const phase = turn === nextTurn ? 'active' : turn >= warningTurn ? 'warning' : 'calm';
+  const active = phase === 'active';
+  return {
+    cycle,
+    nextTurn,
+    warningTurn,
+    phase,
+    turnsUntil: Math.max(0, nextTurn - turn),
+    active,
+    stormExpand: active ? VOLATILE.flareStormExpand : 0,
+  };
+};
+
+const generateTerrain = (seed, gridSize, xanadu, { relayCount = TERRAIN.relayCount, volatileSpace = false } = {}) => {
   const rng = createRng(`${seed}:terrain`);
   const features = [];
   const edge = TERRAIN.edgeMargin;
@@ -595,17 +656,35 @@ const generateTerrain = (seed, gridSize, xanadu) => {
       }
     }
   }
+  // Opt-in Volatile Space (Stream 5): activate the reserved `feature.v` drift
+  // velocity hook on nebulae and ion storms (1-2 u/stardate) on its own stream.
+  const hazards = volatileSpace
+    ? (() => {
+      const vRng = createRng(`${seed}:volatile`);
+      return features.map((feature) => {
+        if (!VOLATILE.driftingTypes.includes(feature.type)) return feature;
+        const speed = VOLATILE.driftMin + vRng.next() * (VOLATILE.driftMax - VOLATILE.driftMin);
+        const angle = vRng.next() * Math.PI * 2;
+        const vx = Math.round(Math.cos(angle) * speed * 100) / 100;
+        const vy = Math.round(Math.sin(angle) * speed * 100) / 100;
+        return { ...feature, v: { x: vx, y: vy } };
+      });
+    })()
+    : features;
   // The relays draw AFTER the hazards, on the same stream, so a seed charts the
   // same hazard geography it did before the objectives existed.
-  return [...features, ...placeRelays(rng, gridSize, xanadu, features)];
+  return [...hazards, ...placeRelays(rng, gridSize, xanadu, hazards, relayCount, seed)];
 };
 
-export const createGame = ({ seed = 'xanadu', regional = false, sound = false, scenario = 'annihilation', precision = false, reimagined = false, realtime = false, loadout = null } = {}) => {
+export const createGame = ({ seed = 'xanadu', regional = false, sound = false, scenario = 'annihilation', precision = false, reimagined = false, realtime = false, volatileSpace = false, loadout = null } = {}) => {
   const normalizedSeed = String(seed);
   // Reimagined owns fleet command, doctrine, dockyards, and expansion scenarios.
   // Real-time movement uses the same ruleset and implies Reimagined.
   const isRealtime = Boolean(realtime);
   const isReimagined = Boolean(reimagined) || isRealtime;
+  // Volatile Space is strictly opt-in and Reimagined-only so calibrated
+  // Classic and default Reimagined baselines stay untouched when off.
+  const isVolatile = isReimagined && Boolean(volatileSpace);
   // Reserve slice measured and rejected a regional default (four variants:
   // corner boxes converge as one mass per alliance — largest engagement 0.59-
   // 0.60, concurrent fights 1.8-1.9, nearest-ally gap 20-21, Bloc 40-50% —
@@ -675,7 +754,12 @@ export const createGame = ({ seed = 'xanadu', regional = false, sound = false, s
       ...xanaduPosition,
     })
     : null;
+  // Stream 5: in Reimagined, the vendetta hunter is drawn from ANY non-drone
+  // enemy warship (not only enemy flagships) so scanning enemy fleets actually
+  // matters; Classic keeps enemyFlagships byte-identically.
   const enemyFlagships = fleets.filter((ship) => ship.id.endsWith('-flagship') && ship.faction !== FACTIONS.FEDERATION);
+  const enemyWarships = fleets.filter((ship) => ship.faction !== FACTIONS.FEDERATION && !isDrone(ship) && !isNeutral(ship) && !isImmovable(ship));
+  const vendettaPool = isReimagined && enemyWarships.length > 0 ? enemyWarships : enemyFlagships;
   const roster = xanadu ? [...fleets, xanadu] : fleets;
   // Directional shields (round 23): every Reimagined hull opens facing its nearest
   // foe at placement — deterministic off the seeded positions, no RNG draw. A
@@ -689,7 +773,37 @@ export const createGame = ({ seed = 'xanadu', regional = false, sound = false, s
     })
     : roster;
   const captains = assignCaptains(normalizedSeed, roster.length);
-  const vendettaShipId = rng.pick(enemyFlagships).id;
+  const vendettaShipId = rng.pick(vendettaPool).id;
+  // Scenario-aware strategies (Stream 5): `defend-xanadu` guarantees at least
+  // one enemy alliance opens on `raid`; `relay-dominance` ensures AI fleets
+  // contest the 3 relay nodes. Standard annihilation keeps `drawStrategies` verbatim.
+  let strategies = isReimagined ? drawStrategies(normalizedSeed, factions) : null;
+  if (strategies && scenarioId === 'defend-xanadu') {
+    const enemyFactions = factions.filter((faction) => faction !== FACTIONS.FEDERATION);
+    if (enemyFactions.length > 0 && !enemyFactions.some((faction) => strategies[faction] === 'raid')) {
+      const raider = createRng(`${normalizedSeed}:defend-raid`).pick(enemyFactions);
+      strategies = { ...strategies, [raider]: 'raid' };
+    }
+  } else if (strategies && scenarioId === 'relay-dominance') {
+    const enemyFactions = factions.filter((faction) => faction !== FACTIONS.FEDERATION);
+    const desired = Math.min(2, enemyFactions.length);
+    let relaying = enemyFactions.filter((faction) => strategies[faction] === 'relays');
+    if (relaying.length < desired) {
+      const rRng = createRng(`${normalizedSeed}:relay-dom-strategy`);
+      const nextStrategies = { ...strategies };
+      const pool = enemyFactions.filter((faction) => nextStrategies[faction] !== 'relays');
+      while (relaying.length < desired && pool.length > 0) {
+        const idx = rRng.integer(0, pool.length - 1);
+        const picked = pool.splice(idx, 1)[0];
+        nextStrategies[picked] = 'relays';
+        relaying.push(picked);
+      }
+      strategies = nextStrategies;
+    }
+  }
+  const relayCount = scenarioId === 'relay-dominance'
+    ? (SCENARIOS['relay-dominance'].relayCount ?? 3)
+    : TERRAIN.relayCount;
   // Campaign command continuity (round 26b): when the flagship fell in an earlier
   // battle, the conn carries to the strongest surviving hull (shields + crew, ties
   // in record order) — the between-battles version of the in-battle command
@@ -711,12 +825,14 @@ export const createGame = ({ seed = 'xanadu', regional = false, sound = false, s
     // endpoint. Implies `reimagined`. Off by default and absent in old saves, so
     // every reader treats a falsy flag as the turn-based war it has always been.
     realtime: isRealtime,
-    // Round 31: the real-time sim clock — fractional elapsed stardates, one
-    // stardate per integer crossing — and the per-hull command cooldowns
-    // (shipId → the simTime it is ready again). Absent outside a real-time war
-    // and in round-30 saves, so readers default: `simTime` to `turn − 1`,
-    // cooldowns to ready-now.
-    ...(isRealtime ? { simTime: 0, readyAt: {} } : {}),
+    // Round 31 + Stream 5: the real-time sim clock — fractional elapsed
+    // stardates, one stardate per integer crossing — plus separate weapon
+    // (`readyAt`) and utility (`utilityReadyAt`) command cooldown maps. Absent
+    // outside a real-time war and in older saves, so readers default cleanly.
+    ...(isRealtime ? { simTime: 0, readyAt: {}, utilityReadyAt: {} } : {}),
+    // Opt-in Volatile Space mutator (Stream 5): omitted when off so calibrated
+    // Classic and default Reimagined states keep zero extra keys.
+    ...(isVolatile ? { volatileSpace: true, solarFlare: solarFlareForTurn(normalizedSeed, 1) } : {}),
     // The tactical field, in map units. 100 for a classic war; wider for
     // a Reimagined one. Absent in old saves, so every reader defaults to GRID_SIZE.
     gridSize,
@@ -731,6 +847,13 @@ export const createGame = ({ seed = 'xanadu', regional = false, sound = false, s
     // The hunt objective keeps its own reference, since boarding the hunter clears
     // vendettaShipId and the war would otherwise forget what it was about.
     objectiveShipId: scenarioId === 'hunt-the-vendetta' ? vendettaShipId : null,
+    ...(scenarioId === 'prize-war' ? {
+      prizeScores: Object.fromEntries(factions.map((faction) => [faction, 0])),
+      prizeDocked: Object.fromEntries(factions.map((faction) => [faction, []])),
+    } : {}),
+    ...(scenarioId === 'relay-dominance' ? {
+      relayControl: Object.fromEntries(factions.map((faction) => [faction, 0])),
+    } : {}),
     randomStep: 0,
     // A carried veteran keeps the captain it fought under (round 26b); every other
     // hull — in any single war, byte-identically — is dealt one off the captains
@@ -764,7 +887,7 @@ export const createGame = ({ seed = 'xanadu', regional = false, sound = false, s
     // The living battlefield: seeded terrain features ({ id, type, x, y, radius, v? }),
     // Reimagined only. A classic war carries an empty list, and old saves
     // may lack the field entirely, so every reader defaults to [].
-    terrain: isReimagined ? generateTerrain(normalizedSeed, gridSize, xanaduPosition) : [],
+    terrain: isReimagined ? generateTerrain(normalizedSeed, gridSize, xanaduPosition, { relayCount, volatileSpace: isVolatile }) : [],
     // Which alliance holds each relay node (relayId -> faction), Reimagined only.
     // Resolved in the computer phase like the dockyard; empty until someone ends a
     // stardate on a node, and absent in old saves, so every reader defaults to {}.
@@ -773,7 +896,7 @@ export const createGame = ({ seed = 'xanadu', regional = false, sound = false, s
     // raid drawn on `${seed}:strategy`, Reimagined only — null in a classic war
     // and absent in old saves, so `strategyFor` defaults every reader to
     // 'battle' and the doctrine stays byte-identical there.
-    strategies: isReimagined ? drawStrategies(normalizedSeed, factions) : null,
+    strategies,
     // Reserve slice: the corner-sector rotation this war deployed under (0 in
     // classic and old saves, which read the original corners).
     deployment,
@@ -818,16 +941,29 @@ export const getLivingShips = (game) => game.ships.filter((ship) => ship.status 
 export const distance = (first, second) => Math.hypot(first.x - second.x, first.y - second.y);
 
 /**
+ * Effective radius of a terrain feature (Stream 5): during an active Solar
+ * Flare in Volatile Space, ion storm outer rings expand by `+4` units while
+ * base geometry stays intact so they normalize cleanly when the flare passes.
+ */
+export const effectiveFeatureRadius = (game, feature) => {
+  if (!feature) return 0;
+  if (feature.type === 'ion-storm' && game?.volatileSpace && game?.solarFlare?.active) {
+    return feature.radius + (game.solarFlare.stormExpand ?? VOLATILE.flareStormExpand);
+  }
+  return feature.radius;
+};
+
+/**
  * The terrain feature containing a point, or null. Terrain helpers are pure data
  * reads: a classic war carries `terrain: []` (and an old save may lack
  * the field), so they answer null/false there without ever checking the mode flag.
  * Overlapping features resolve to the first match in generation order.
  */
-export const terrainAt = (game, point) => (game?.terrain ?? []).find((feature) => distance(point, feature) <= feature.radius) ?? null;
+export const terrainAt = (game, point) => (game?.terrain ?? []).find((feature) => distance(point, feature) <= effectiveFeatureRadius(game, feature)) ?? null;
 
 /** Whether a point sits inside a terrain feature, optionally of a given type. */
 export const insideFeature = (game, point, type) => (game?.terrain ?? [])
-  .some((feature) => (type ? feature.type === type : true) && distance(point, feature) <= feature.radius);
+  .some((feature) => (type ? feature.type === type : true) && distance(point, feature) <= effectiveFeatureRadius(game, feature));
 
 /** Shortest distance from a point to the segment a→b. */
 const pointSegmentDistance = (point, a, b) => {
@@ -1484,7 +1620,7 @@ export const nebulaHides = (game, observer, target) => {
  * through. Terrain is [] outside a Reimagined war, so this is always null there.
  */
 export const ionStormZone = (game, point) => {
-  const storm = (game?.terrain ?? []).find((feature) => feature.type === 'ion-storm' && distance(point, feature) <= feature.radius);
+  const storm = (game?.terrain ?? []).find((feature) => feature.type === 'ion-storm' && distance(point, feature) <= effectiveFeatureRadius(game, feature));
   if (!storm) return null;
   return distance(point, storm) <= storm.radius * TERRAIN.ionStormCore ? 'core' : 'ring';
 };

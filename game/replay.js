@@ -237,6 +237,7 @@ const baseReplayOptions = (game) => ({
   realtime: Boolean(game?.realtime),
   ...(game?.precision ? { precision: true } : {}),
   ...(game?.regional ? { regional: true } : {}),
+  ...(game?.volatileSpace ? { volatileSpace: true } : {}),
   ...(typeof game?.scenario === 'string' ? { scenario: game.scenario } : {}),
 });
 

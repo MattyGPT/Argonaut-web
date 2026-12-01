@@ -14,7 +14,7 @@
  * triggers is deliberately non-fatal: an old war is worth finishing even when it
  * can no longer be reproduced exactly.
  */
-export const RULES_REVISION = 'rules-2026-12-01a';
+export const RULES_REVISION = 'rules-2026-12-01b';
 
 export const GRID_SIZE = 100;
 
@@ -429,6 +429,23 @@ export const TERRAIN = Object.freeze({
   /** Relay radio extension (Stream 4): a held relay extends instant comms across this radius. */
   relayRadioRange: 80,
   /** Q7: storms are fixed in Phase 2, but features carry an optional velocity hook `v`. */
+});
+
+/**
+ * Opt-in "Volatile Space" battlefield mutator (Stream 5, Reimagined only via
+ * `options.volatileSpace === true`). Activates feature drift (`feature.v`) on
+ * nebulae and ion storms (1-2 units/stardate, reflected at sector bounds) and
+ * schedules telegraphed Solar Flare stardates every 7-9 stardates (announced 2
+ * stardates ahead: pauses shield regeneration and expands ion storm rings by
+ * +4 units on the flare stardate). Strictly inert when off.
+ */
+export const VOLATILE = Object.freeze({
+  driftMin: 1,
+  driftMax: 2,
+  driftingTypes: Object.freeze(['nebula', 'ion-storm']),
+  flareInterval: Object.freeze([7, 9]),
+  flareWarningLead: 2,
+  flareStormExpand: 4,
 });
 
 /**
@@ -858,22 +875,30 @@ export const REALTIME = Object.freeze({
   // damage-per-stardate exactly — a hull volleys once per boundary, player and
   // AI alike. A dial, not a calibrated value.
   volleyInterval: 1,
+  // Stream 5: uncoupled utility cycle (`shields`, `transport`, `tow-start`,
+  // `tow-release`, `launch`) — half a stardate, independent of full weapon
+  // volleys so bridge utility orders never lock out gunnery and vice versa.
+  utilityInterval: 0.5,
   // Round 32 (combat timing). `collisionRadius` must match resolveCollision's
   // 1-unit rule — it is named here so the continuous sweep and the avoidance
   // lookahead read one number. The avoidance dials are Matt's round-32
-  // addition: captains anticipate overlaps and bend their burn around them —
-  // pure geometry, no RNG, no speed cost; `noAvoid` and the player's manual
-  // conn opt out (a ram you order is a ram you get).
+  // addition (upgraded in Stream 5 to dual-side smooth deflection): captains
+  // anticipate overlaps and bend their burn around them — pure geometry, no
+  // RNG, no speed cost; `noAvoid` and the player's manual conn opt out (a ram
+  // you order is a ram you get).
   collisionRadius: 1,
   avoidLookahead: 2,
   avoidMargin: 2,
   avoidAngle: 25,
-  // Round 32 (ordnance): photon and spread warheads fly ballistically — aimed
-  // at the target's position AT LAUNCH, no homing — at `torpedoSpeed` units
-  // per stardate (~3× hull speed: a 30-unit run lands in about half a second
-  // at 1×), detonating on the first sub-tick they come within `impactRadius`
-  // of any hull, or at their end point. Dodging is real; so is body-blocking.
-  torpedoSpeed: 280,
+  avoidMaxAngle: 75,
+  // Round 32 + Stream 5 (ordnance): photon and spread warheads fly
+  // ballistically — no homing — at `torpedoSpeed` units per stardate (7 units
+  // per sub-tick: ~1.5-2.5 sub-ticks across 10-15u photon/spread reach),
+  // detonating on the first sub-tick they come within `impactRadius` of an
+  // active hull, or at their end point. AI shooters use deterministic lead
+  // prediction (`leadTargetPoint`); agile players/escorts can visibly see,
+  // dodge, or body-block salvos.
+  torpedoSpeed: 56,
   impactRadius: 2,
 });
 
@@ -1379,17 +1404,33 @@ export const SCENARIOS = Object.freeze({
   'defend-xanadu': Object.freeze({
     id: 'defend-xanadu',
     title: 'Hold Xanadu',
-    brief: 'Xanadu must still be standing when the stardate reaches the target. Lose the base and the war is lost, whatever else survives.',
+    brief: 'Xanadu must still be standing when the stardate reaches the target. Enemy alliances escalate their siege at stardates 10 and 20; lose the base and the war is lost.',
     // Raised from 20 when the hull complements doubled: a 320-shield base survived
     // to 20 in 26 of 60 unordered wars, which made the objective trivial. At 30 the
     // measured spread is 20 of 60 screening against 11 of 60 unordered, close to the
     // 2:1 ratio the scenario was originally tuned to.
     stardates: 30,
+    escalateTurns: Object.freeze([10, 20]),
   }),
   'hunt-the-vendetta': Object.freeze({
     id: 'hunt-the-vendetta',
     title: 'Hunt the hunter',
-    brief: 'One enemy captain has sworn to destroy you. Scan the enemy fleet to learn which hull they command, then end them — if the war kills your hunter before you identify them, you will never know who was coming for you.',
+    brief: 'One enemy captain aboard an unknown warship has sworn to destroy you. Follow radio intercepts every 5 stardates, scan enemy hulls to identify them, then end them — or recover their flight recorder within 15 units of the wreck if another fleet kills them first.',
+    clueInterval: 5,
+    recorderRange: 15,
+  }),
+  'prize-war': Object.freeze({
+    id: 'prize-war',
+    title: 'Prize War',
+    brief: 'Corsair rules: first alliance to capture and hold 3 prizes (or secure 3 docked/held prizes) wins the war — or be the last fleet standing.',
+    targetPrizes: 3,
+  }),
+  'relay-dominance': Object.freeze({
+    id: 'relay-dominance',
+    title: 'Relay Dominance',
+    brief: 'King of the Sector: three relay nodes anchor the battlefield. Holding a majority of relays awards +1 Control Point per stardate — first alliance to 25 CP (or last fleet standing) wins.',
+    relayCount: 3,
+    targetControl: 25,
   }),
 });
 

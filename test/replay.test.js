@@ -399,3 +399,59 @@ test('the driver is a separate module and does not touch the balance harness or 
   assert.equal(JSON.stringify(stripBattleRecordMetadata(flown.game)), before,
     'replaying does not mutate the war it was compared against');
 });
+
+test('Stream 5 scenarios (prize-war, relay-dominance) and volatileSpace travel faithfully in replay artifacts', async () => {
+  for (const extra of [
+    { scenario: 'prize-war' },
+    { scenario: 'relay-dominance' },
+    { scenario: 'hunt-the-vendetta', volatileSpace: true },
+    { scenario: 'annihilation', volatileSpace: true, realtime: true },
+  ]) {
+    const battleId = `replay-s5-${extra.scenario}-${Boolean(extra.volatileSpace)}`;
+    const baseOpts = { reimagined: true, realtime: Boolean(extra.realtime), ...extra };
+    let game = enableBattleRecords(createGame({ seed: `s5-rep-${extra.scenario}`, ...baseOpts }), { battleId });
+    let log = createActionLog({ seed: game.seed, battleId, realtime: Boolean(game.realtime) });
+    const steps = game.realtime ? 16 : 12;
+    for (let step = 0; step < steps && !game.outcome; step += 1) {
+      const action = step === 1 && game.realtime
+        ? { type: 'queue-action', queued: { type: 'pass' } }
+        : { type: 'pass' };
+      const outcome = applyPlayerAction(game, action);
+      if (outcome.game !== game) { log = recordAction(log, game, action); game = outcome.game; }
+      if (!game.outcome) {
+        game = game.realtime ? stepContinuum(game).game : resolveComputerTurns(game.phase === 'computer' ? game : { ...game, phase: 'computer' });
+      }
+    }
+    const options = replayOptionsFromGame(game);
+    assert.equal(options.scenario, extra.scenario);
+    if (extra.volatileSpace) assert.equal(options.volatileSpace, true);
+    else assert.equal(options.volatileSpace, undefined);
+
+    // Encode, decode, and verify exact step-for-step state equivalence.
+    const artifact = createReplayArtifact({ seed: game.seed, options, entries: log.entries, battleId });
+    const decoded = await decodeReplay(await encodeReplay(artifact));
+    assert.ok(decoded);
+    assert.equal(decoded.options.scenario, extra.scenario);
+    assert.equal(Boolean(decoded.options.volatileSpace), Boolean(extra.volatileSpace));
+
+    let cursor = openReplay({ seed: decoded.seed, options: decoded.options, entries: decoded.entries, battleId: decoded.battleId });
+    let guard = 0;
+    while (!replayDone(cursor) && guard < 200 && (game.realtime ? cursor.game.simTime < game.simTime - 1e-9 : cursor.game.turn < game.turn)) {
+      cursor = advanceReplay(cursor);
+      guard += 1;
+    }
+    assert.equal(cursor.game.scenario, game.scenario);
+    assert.equal(Boolean(cursor.game.volatileSpace), Boolean(game.volatileSpace));
+    if (extra.volatileSpace) {
+      assert.deepEqual(cursor.game.terrain, game.terrain, 'drifting terrain matches on replay');
+      assert.deepEqual(cursor.game.solarFlare, game.solarFlare, 'solar flare state matches on replay');
+    }
+    if (extra.scenario === 'relay-dominance') {
+      assert.equal(cursor.game.terrain.filter((f) => f.type === 'relay').length, 3);
+      assert.deepEqual(cursor.game.relayControl, game.relayControl);
+    }
+    if (extra.scenario === 'prize-war') {
+      assert.deepEqual(cursor.game.prizeScores, game.prizeScores);
+    }
+  }
+});
