@@ -32,3 +32,11 @@ test('live and replay paint adapts both directions without replacing focused nod
   paintContactDensity(entries, win, rect, { mode: 'full' });
   assert.ok(entries.every(({ el }) => !el.classList.contains('compact-contact')));
 });
+test('flagship stays recognizable in Adaptive mode while still obeying explicit Compact mode', () => {
+  const entries = [a, b];
+  const adaptive = compactContactIds(entries, win, rect, { mode: 'adaptive', preserveIds: new Set(['a']) });
+  assert.equal(adaptive.has('a'), false, 'preserved flagship never compacts in Adaptive mode');
+  assert.equal(adaptive.has('b'), true, 'crowded neighbor still compacts in Adaptive mode');
+  const compact = compactContactIds(entries, win, rect, { mode: 'compact', preserveIds: new Set(['a']) });
+  assert.equal(compact.has('a'), true, 'explicit Compact mode still compacts everything');
+});

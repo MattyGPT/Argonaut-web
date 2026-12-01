@@ -72,12 +72,14 @@ try {
         pageHeight: document.documentElement.scrollHeight,
         rootHeight: document.querySelector('#game-root').getBoundingClientRect().height,
         rootMin: parseFloat(getComputedStyle(document.querySelector('#game-root')).minHeight) || 0,
-        fleetCollapsed: !document.querySelector('#fleet-traffic').open,
+        fleetHidden: document.querySelector('[data-journal-pane="fleet"]').hidden,
+        activeTab: document.querySelector('#battle-journal').dataset.activeTab,
         commands: document.querySelectorAll('#command-log > li').length,
       };
     });
     assert.equal(geometry.commands, 12);
-    assert.ok(geometry.fleetCollapsed, 'fleet traffic starts collapsed');
+    assert.equal(geometry.activeTab, 'your-ship', 'Your Ship tab starts active');
+    assert.ok(geometry.fleetHidden, 'fleet traffic starts collapsed in its own tab');
     for (const r of [geometry.own, geometry.map, ...geometry.controls]) assert.ok(r.left >= 0 && r.right <= width + 1 && r.top >= 0 && r.bottom <= height + 1, `journal/console outside ${width}x${height}: ${JSON.stringify(r)}`);
     // Match check-combat-console.mjs: Reimagined enforces min-height:760px on
     // #game-root so the isotropic tactical field refuses to squash on 768px screens.
@@ -87,17 +89,19 @@ try {
     results.push({ width, height, ...geometry });
   }
   assert.match(await page.locator('#command-log li').first().innerText(), /awaiting impact/);
-  await page.locator('#fleet-traffic > summary').click();
-  await page.waitForFunction(() => document.querySelectorAll('#fleet-journal-log > li').length === 180);
-  assert.equal(await page.locator('#fleet-journal-log > li').count(), 180, 'all retained fleet reports available');
-  await page.locator('#journal-expanded > summary').click();
+  await page.locator('[data-journal-tab="fleet"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#fleet-journal-log .journal-card').length === 180);
+  assert.ok(await page.locator('#fleet-journal-log .fleet-stardate-group').count() >= 1, 'fleet traffic is grouped by stardate');
+  assert.equal(await page.locator('#fleet-journal-log .journal-card').count(), 180, 'all retained fleet reports available');
+  await page.locator('[data-journal-tab="all"]').click();
   await page.locator('[data-journal-filter="your-ship"]').click();
   assert.equal(await page.locator('#journal-log > li').count(), 15, 'expanded own history includes older compact cards');
   await page.locator('[data-journal-filter="all"]').click();
   await page.evaluate(() => {
+    const viewport = document.querySelector('#journal-viewport');
     const list = document.querySelector('#journal-log');
-    list.scrollTop = 280;
-    const edge = list.getBoundingClientRect().top;
+    viewport.scrollTop = 280;
+    const edge = viewport.getBoundingClientRect().top;
     const anchor = [...list.children].find((node) => node.getBoundingClientRect().bottom > edge);
     window.journalAnchor = { node: anchor, top: anchor.getBoundingClientRect().top };
     window.journalFocus = anchor.querySelector('summary');
@@ -115,16 +119,21 @@ try {
   assert.ok(retained.expanded, 'card details stay expanded');
   assert.equal(retained.filter, 'true', 'filter stays selected');
   assert.match(retained.unread, /5 new events/);
-  await page.locator('#fleet-journal-log').evaluate((node) => { node.scrollTop = 40; });
+  await page.locator('[data-journal-tab="fleet"]').click();
+  await page.locator('#journal-viewport').evaluate((node) => { node.scrollTop = 40; });
   await page.evaluate(() => {
     window.journalFixture.add({ kind: 'action', group: 'fleet-traffic', actionId: 'new-unread-fleet', command: 'pass', actor: { name: 'Unread fleet hull' } });
     window.journalFixture.render();
   });
   assert.match(await page.locator('#fleet-unread').innerText(), /1 unread/);
-  await page.locator('#fleet-journal-log').evaluate((node) => { node.scrollTop = 0; });
+  await page.locator('#journal-viewport').evaluate((node) => { node.scrollTop = 0; });
   await page.waitForFunction(() => document.querySelector('#fleet-unread').textContent === '');
+  await page.locator('[data-journal-tab="all"]').click();
+  await page.locator('#journal-viewport').evaluate((node) => { node.scrollTop = 120; });
+  await page.waitForFunction(() => !document.querySelector('#journal-latest').hidden);
   await page.locator('#journal-latest').click();
-  assert.equal(await page.locator('#journal-log').evaluate((node) => node.scrollTop), 0);
+  assert.equal(await page.locator('#journal-viewport').evaluate((node) => node.scrollTop), 0);
+  await page.locator('[data-journal-tab="your-ship"]').click();
   await page.evaluate(() => {
     const fixture = window.journalFixture;
     fixture.game.playerShipId = 'fed-cruiser-1';
@@ -139,8 +148,7 @@ try {
   await page.locator('#command-log li').first().locator('summary').click();
   assert.match(await page.locator('#command-log li').first().innerText(), /18 shields lost/);
   await page.setViewportSize({ width: 420, height: 900 });
-  await page.locator('#fleet-traffic').evaluate((node) => { node.open = false; });
-  await page.locator('#journal-expanded').evaluate((node) => { node.open = true; });
+  await page.locator('[data-journal-tab="all"]').click();
   await page.evaluate(() => {
     const node = document.querySelectorAll('#journal-log > li')[40];
     window.scrollTo(0, scrollY + node.getBoundingClientRect().top - 200);
@@ -157,21 +165,19 @@ try {
   assert.equal(mobile.hidden, false, 'natural page reader offers return to latest');
   assert.match(mobile.unread, /5 new events/);
   await page.locator('#journal-latest').click();
-  assert.ok(await page.locator('#command-log li').first().evaluate((node) => { const r = node.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'return to latest brings newest own action into narrow viewport');
+  assert.ok(await page.locator('#journal-log li').first().evaluate((node) => { const r = node.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'return to latest brings newest event into narrow viewport');
   for (const [label, width, height] of [['narrow', 420, 900], ['enlarged', 800, 500]]) {
     await page.setViewportSize({ width, height });
-    await page.locator('#fleet-traffic').evaluate((node) => { node.open = false; });
-    await page.locator('#journal-expanded').evaluate((node) => { node.open = false; });
+    await page.locator('[data-journal-tab="your-ship"]').click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${label} has horizontal clipping`);
     if (output) await page.screenshot({ path: resolve(output, `journal-${label}.png`), fullPage: true });
   }
   await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.locator('[data-journal-tab="all"]').click();
   const renderCost = await page.evaluate(async () => {
     const { renderGame } = await import('/ui/render.js');
     const fixture = window.journalFixture;
     while (fixture.journal.events.length < 500) fixture.add({ kind: 'action', group: 'fleet-traffic', actionId: `dense-${fixture.journal.nextSequence}`, command: 'move', actor: { name: 'Dense fleet hull' } });
-    document.querySelector('#fleet-traffic').open = true;
-    document.querySelector('#journal-expanded').open = true;
     const journal = { ...fixture.journal, events: [...fixture.journal.events] };
     const measure = (freshSnapshot) => {
       const samples = [];

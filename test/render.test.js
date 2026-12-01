@@ -215,7 +215,7 @@ test('compact console keeps every command and puts frequent commands before labe
   renderGame(game);
   const html = read('#console').innerHTML;
   const persistent = html.slice(0, html.indexOf('class="console-secondary"'));
-  for (const command of ['move', 'phasers', 'photons', 'spread', 'pass', 'autopilot']) {
+  for (const command of ['move', 'shields', 'phasers', 'photons', 'spread', 'disengage', 'pass', 'autopilot']) {
     assert.match(persistent, new RegExp(`data-command="${command}"`));
   }
   const all = [...html.matchAll(/data-command="([^"]+)"/g)].map((match) => match[1]);
@@ -223,13 +223,67 @@ test('compact console keeps every command and puts frequent commands before labe
   for (const command of ['computer', 'shields', 'tractor', 'scan', 'map', 'transport', 'radio', 'hyperspace', 'self-destruct', 'resign', 'rollcall', 'shots', 'statistics', 'fullmap', 'fleet', 'disengage']) {
     assert.ok(all.includes(command), `${command} remains reachable`);
   }
-  for (const label of ['Systems and commands', 'Reactor power', 'Helm and shield focus', 'Combat stance', 'Fleet orders']) {
+  for (const label of ['Systems and commands', 'Reactor power', 'Helm and shield focus', 'Combat stance']) {
     assert.ok(html.includes(`<summary>${label}</summary>`));
   }
+  assert.doesNotMatch(html, /<summary>Fleet orders<\/summary>/, 'single-button Fleet orders accordion removed');
   assert.match(html, /role="region" aria-label="Additional command controls" tabindex="0"/);
   elements.clear();
   renderGame(createGame({ seed: 'compact-classic' }));
   assert.doesNotMatch(read('#console').innerHTML, /<summary>(Reactor power|Helm and shield focus|Combat stance|Fleet orders)<\/summary>/);
+});
+
+test('console renders shield/crew meters, damaged-system pills, volley window pill, and keeps Engines disabled in place', () => {
+  elements.clear();
+  const base = createGame({ seed: 'console-upgrade', reimagined: true });
+  const flagship = base.ships.find((s) => s.id === base.playerShipId);
+  const game = {
+    ...base,
+    playerActed: { move: true, volley: false },
+    ships: base.ships.map((s) => (s.id === flagship.id
+      ? { ...s, shields: 90, crew: 120, systems: { ...s.systems, engines: 0, radio: 1 } }
+      : s)),
+  };
+  renderGame(game);
+  const html = read('#console').innerHTML;
+  assert.match(html, /status-meter-fill/);
+  assert.match(html, /90 \/ 200/);
+  assert.match(html, /120 \/ 200/);
+  assert.match(html, /class="dmg-pill out">Engines 0</);
+  assert.match(html, /class="dmg-pill hurt">Radio 1\/2</);
+  assert.match(html, /class="volley-window-pill">VOLLEY WINDOW</);
+  assert.match(html, /data-command="move" disabled[^>]*>Engines — spent/);
+});
+
+test('friendly ship menu strips hostile weapons and tabs Actions and Interior cleanly', () => {
+  elements.clear();
+  const game = createGame({ seed: 'friendly-menu', reimagined: true });
+  const actor = game.ships.find((s) => s.id === game.playerShipId);
+  const ally = game.ships.find((s) => s.faction === actor.faction && s.id !== actor.id && s.status === 'active' && s.className !== 'Starbase');
+  const near = { ...game, ships: game.ships.map((s) => (s.id === ally.id ? { ...s, x: actor.x + 6, y: actor.y } : s)) };
+  renderGame(near, { contextShipId: ally.id });
+  const html = read('#ship-menu').innerHTML;
+  assert.doesNotMatch(html, /data-ship-command="(phasers|photons|spread|ion)"/, 'hostile weapons stripped from friendly active ship menu');
+  assert.match(html, /data-menu-tab="actions" aria-selected="true"/);
+  assert.match(html, /data-menu-tab="interior" aria-selected="false"/);
+  assert.ok(html.indexOf('data-order=') < html.indexOf('data-ship-command='), 'standing orders lead before utility commands');
+  renderGame(near, { contextShipId: ally.id, shipMenuTab: 'interior' });
+  const interior = read('#ship-menu').innerHTML;
+  assert.match(interior, /data-menu-tab="interior" aria-selected="true"/);
+});
+
+test('roll call includes pure-presentation course status without mutating state', () => {
+  const game = createGame({ seed: 'rollcall-course', reimagined: true, realtime: true });
+  const actor = game.ships.find((s) => s.id === game.playerShipId);
+  const routed = {
+    ...game,
+    ships: game.ships.map((s) => (s.id === actor.id ? { ...s, dest: { x: 120, y: 110 }, facing: 45 } : s)),
+  };
+  const report = reportFor(routed, 'rollcall');
+  const ownLine = report.lines.find((line) => line.startsWith(actor.name));
+  assert.match(ownLine, /; course to 120, 110 \(hdg 45°\);/);
+  const baseLine = report.lines.find((line) => line.includes('Starbase'));
+  assert.match(baseLine, /; course stationary;/);
 });
 
 test('readiness distinguishes simulation cooldown, playback, and automatic conn without blocking paused commands', () => {

@@ -97,6 +97,12 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
   });
   root.addEventListener('focusout', () => restOn(null));
   root.addEventListener('click', (event) => {
+    // Ship menu tabs (Actions | Interior) switch inspector panes without spending a turn.
+    const menuTab = event.target.closest('[data-menu-tab]');
+    if (menuTab) {
+      dispatch({ type: 'menu-tab', tab: menuTab.dataset.menuTab });
+      return;
+    }
     // Refit choices live beside the order picker and carry the hull they are for.
     const refitButton = event.target.closest('[data-refit]');
     if (refitButton) {
@@ -166,8 +172,8 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
     }
     // The menu body is not empty space: clicking it may never become a maneuver.
     if (event.target.closest('#ship-menu')) return;
-    // Neither is the camera or HUD chrome (minimap, zoom buttons, terrain controls, legend) that overlays the map.
-    if (event.target.closest('#minimap') || event.target.closest('#camera-controls') || event.target.closest('#terrain-controls') || event.target.closest('#map-legend')) return;
+    // Neither is the camera or HUD chrome (minimap, zoom buttons, terrain controls, legend, focus pill) that overlays the map.
+    if (event.target.closest('#minimap') || event.target.closest('#camera-controls') || event.target.closest('#terrain-controls') || event.target.closest('#map-legend') || event.target.closest('#focus-pill')) return;
     const command = event.target.closest('[data-command]')?.dataset.command;
     if (command) dispatch({ type: command });
     const ship = event.target.closest('[data-ship-id]')?.dataset.shipId;
@@ -178,11 +184,40 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
     // in grid percentages, so the click offset converts straight to coordinates.
     const map = event.target.closest('#map');
     if (!map?.getBoundingClientRect) return;
+    if (map.dataset?.suppressClick === '1') {
+      delete map.dataset.suppressClick;
+      return;
+    }
     // An open ship menu takes the next map click the way any popover does: it closes
     // instead of firing a maneuver at the point the player clicked to dismiss it.
     if (document.querySelector('#ship-menu[open]')) {
       dispatch({ type: 'menu-close' });
       return;
+    }
+    // Magnetic ship-click forgiveness (~4px): a near-miss on a ship edge selects
+    // the hull rather than accidentally burning a turn on a move order.
+    if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && map.querySelectorAll) {
+      const PAD = 4;
+      let nearest = null;
+      let nearestDist = Infinity;
+      for (const candidate of map.querySelectorAll('.ship[data-ship-id]')) {
+        const box = candidate.getBoundingClientRect?.();
+        if (!box || !box.width || !box.height) continue;
+        if (event.clientX >= box.left - PAD && event.clientX <= box.right + PAD
+          && event.clientY >= box.top - PAD && event.clientY <= box.bottom + PAD) {
+          const cx = box.left + box.width / 2;
+          const cy = box.top + box.height / 2;
+          const d = Math.hypot(event.clientX - cx, event.clientY - cy);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearest = candidate.dataset.shipId;
+          }
+        }
+      }
+      if (nearest) {
+        dispatch({ type: 'map-select', targetId: nearest });
+        return;
+      }
     }
     const rect = map.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -252,7 +287,12 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
   const select = document.querySelector('#target-select');
   document.querySelector('#target-title').textContent = title;
   select.innerHTML = ships
-    .map((ship) => `<option value="${escapeHtml(ship.id)}">${escapeHtml(ship.name)} — ${escapeHtml(factionText(ship.faction))} (${escapeHtml(ship.status)})</option>`)
+    .map((ship) => {
+      const label = options.formatOption
+        ? options.formatOption(ship)
+        : `${ship.name} — ${factionText(ship.faction)} (${ship.status})`;
+      return `<option value="${escapeHtml(ship.id)}">${escapeHtml(label)}</option>`;
+    })
     .join('');
   if (options.defaultId) {
     // A named hull that went away must keep its identity. Never let the browser
@@ -288,9 +328,12 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
         : `≈ up to ${Math.round(scaled * SURGICAL_DAMAGE_FACTOR)} damage to ${focusSelect.value}, no crew losses.`;
     };
     const populateSystems = (preferredFocus) => {
-      const list = precision.systemsForTarget?.(select.value) ?? precision.systems ?? [];
-      focusSelect.innerHTML = ['standard', ...list]
-        .map((name) => `<option value="${escapeHtml(name)}">${name === 'standard' ? 'Standard targeting' : escapeHtml(name[0].toUpperCase() + name.slice(1))}</option>`)
+      const rawList = precision.systemsForTarget?.(select.value) ?? precision.systems ?? [];
+      const entries = rawList.map((item) => (typeof item === 'string'
+        ? { value: item, label: item[0].toUpperCase() + item.slice(1) }
+        : item));
+      focusSelect.innerHTML = [{ value: 'standard', label: 'Standard targeting' }, ...entries]
+        .map((entry) => `<option value="${escapeHtml(entry.value)}">${escapeHtml(entry.label)}</option>`)
         .join('');
       const hasOption = [...(focusSelect.options ?? [])].some((option) => option.value === preferredFocus);
       focusSelect.value = hasOption ? preferredFocus : 'standard';
@@ -314,10 +357,17 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     } : {}),
   });
   const explanation = document.querySelector('#target-explanation');
+  const shotFactors = document.querySelector('#target-shot-factors');
   const confirm = form.querySelector?.('button[value="confirm"]') ?? document.querySelector('#target-form button[value="confirm"]');
   const inspect = () => {
-    const result = options.availability?.(details()) ?? { available: Boolean(select.value), text: select.value ? '' : 'No known target is available.' };
+    const current = details();
+    const result = options.availability?.(current) ?? { available: Boolean(select.value), text: select.value ? '' : 'No known target is available.' };
     if (explanation) { explanation.hidden = !result.text; explanation.textContent = result.text ?? ''; }
+    if (shotFactors) {
+      const html = options.shotPreview?.(current) ?? '';
+      shotFactors.hidden = !html;
+      if (shotFactors.innerHTML !== html) shotFactors.innerHTML = html;
+    }
     if (confirm) confirm.disabled = !result.available;
     return result;
   };

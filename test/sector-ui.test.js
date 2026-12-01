@@ -29,7 +29,7 @@ const campaignAtEnemy = () => {
   throw new Error('no seed produced an enemy-held first-column node');
 };
 
-test('debrief explains inherited and new damage, actual credits and affordable choices without mutation', () => {
+test('debrief renders scannable after-action delta table, actual credits and affordable choices without mutation', () => {
   const campaign = campaignAtEnemy();
   campaign.fleet[0].shields = 100;
   const started = startNodeBattle(campaign, campaign.currentNode, { battleId: 'ui-debrief' });
@@ -37,8 +37,12 @@ test('debrief explains inherited and new damage, actual credits and affordable c
   const resolved = resolveNodeBattle({ ...started, battle: { ...started.battle, game } }, { strategy: false });
   const before = JSON.stringify(resolved);
   const html = engagementDebriefHtml(resolved);
-  assert.match(html, /entered with shields 100/); assert.match(html, /engagement change shields -30/);
-  assert.match(html, /new system damage engines -5/); assert.match(html, /cannot afford this overhaul/);
+  assert.match(html, /class="debrief-table"/);
+  assert.match(html, /100→70/);
+  assert.match(html, /\(-30\)/);
+  assert.match(html, /damage: engines -5/);
+  assert.match(html, /disabled: engines/);
+  assert.match(html, /cannot afford this overhaul/);
   assert.match(html, /travel remains available when route rules allow/);
   assert.match(html, new RegExp(`balance 0 → ${resolved.credits} cr`));
   assert.match(html, /href="#sector-dockyard"/); assert.match(html, /href="#sector-map"/);
@@ -155,6 +159,8 @@ test('the side panel shows the dockyard only on Federation-held ground', () => {
   const wounded = { ...home, fleet: home.fleet.map((record) => (record.id === 'vet-fed-flagship' ? { ...record, shields: 50 } : record)) };
   const html = sectorSideHtml(wounded, 'home');
   assert.ok(html.includes('Dockyard offers ·'));
+  assert.ok(html.includes('dockyard-ship-group'), 'dockyard groups repairs/refits by ship');
+  assert.ok(html.includes('dockyard-commissions'), 'commissions sit in their own section');
   assert.ok(html.includes('data-sector-action="buy"'));
   assert.ok(html.includes('data-offer="shields:vet-fed-flagship"'));
   const poorHtml = sectorSideHtml({ ...wounded, credits: 1 }, 'home');

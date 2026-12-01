@@ -9,11 +9,20 @@
  *
  * All visual work here is flagged for the manual play-test pass.
  */
-import { ACE_KILLS, SECTOR } from '../game/constants.js';
+import { ACE_KILLS, SECTOR, SHIP_TEMPLATES } from '../game/constants.js';
 import { atDockyard, campaignReport, dockyardOffers, engageableHere, linksFrom, nodeById } from '../game/campaign.js';
 import { factionBadgeHtml, factionBadgeSvg, factionText } from './faction-identity.js';
 import { escapeHtml as escape } from './html.js';
 import { campaignMemorial, latestEngagement, serviceRecordFor } from '../game/service-records.js';
+
+const fnv1a = (text) => {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+};
 
 const serviceAnchor = (id) => `service-${encodeURIComponent(id)}`;
 const debriefAnchor = (id) => `debrief-${encodeURIComponent(id)}`;
@@ -50,16 +59,56 @@ export const serviceHistoryHtml = (campaign, id) => {
     + (record.finalLoss && !record.milestones.some((fact) => fact.kind === 'loss') ? `<p>${escape(serviceMilestoneText(record.finalLoss, campaign))}</p>` : '') + '</details>';
 };
 
+const scarCountOf = (ship) => Object.values(ship?.scars ?? {}).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
+
+const fmtSigned = (value) => (value > 0 ? `+${value}` : `${value}`);
+
 export const engagementDebriefHtml = (campaign, engagement = presentedEngagement(campaign), { open = false } = {}) => {
   if (!engagement) return '<p class="menu-sub">No engagement debrief yet.</p>';
   const nameFor = (id) => [...engagement.afterFleet, ...engagement.beforeFleet].find((ship) => ship.campaignShipId === id)?.name ?? serviceRecordFor(campaign, id)?.name ?? id;
   const hullList = (ids) => ids.length ? ids.map((id) => `<a href="#${escape(serviceAnchor(id))}">${escape(nameFor(id))}</a>`).join(', ') : 'none';
-  const deltas = engagement.deltas.map((delta) => {
+  const lostSet = new Set(engagement.losses ?? []);
+  const prizeSet = new Set(engagement.prizes ?? []);
+  const rows = engagement.deltas.map((delta) => {
     const entering = engagement.beforeFleet.find((ship) => ship.campaignShipId === delta.campaignShipId);
     const final = engagement.afterFleet.find((ship) => ship.campaignShipId === delta.campaignShipId);
-    const systems = Object.entries(delta.systems).filter(([, value]) => value < 0).map(([system, value]) => `${system} ${value}`).join(', ');
-    return `<li>${escape(nameFor(delta.campaignShipId))}: entered with shields ${entering.shields}, crew ${entering.crew}; engagement change shields ${delta.shields > 0 ? '+' : ''}${delta.shields}, crew ${delta.crew > 0 ? '+' : ''}${delta.crew}${systems ? `; new system damage ${escape(systems)}` : ''}${delta.droneBaySpent ? '; drone complement spent' : ''}${final ? `; returned with shields ${final.shields}, crew ${final.crew}${Object.entries(final.systems ?? {}).some(([, units]) => units === 0) ? `; disabled ${escape(Object.entries(final.systems).filter(([, units]) => units === 0).map(([system]) => system).join(', '))}` : ''}` : ''}.</li>`;
+    const systems = Object.entries(delta.systems).filter(([, value]) => value < 0).map(([system, value]) => `${system} ${value}`);
+    const disabled = final ? Object.entries(final.systems ?? {}).filter(([, units]) => units === 0).map(([system]) => system) : [];
+    const scars = scarCountOf(final);
+    const notes = [
+      ...(systems.length ? [`damage: ${systems.join(', ')}`] : []),
+      ...(disabled.length ? [`disabled: ${disabled.join(', ')}`] : []),
+      ...(delta.droneBaySpent ? ['drone bay spent'] : []),
+      ...(scars > 0 ? [`${scars} scar${scars === 1 ? '' : 's'}`] : []),
+    ];
+    const status = lostSet.has(delta.campaignShipId) ? 'Lost' : 'Survived';
+    const shdCls = delta.shields < 0 ? 'delta-neg' : delta.shields > 0 ? 'delta-pos' : '';
+    const crewCls = delta.crew < 0 ? 'delta-neg' : delta.crew > 0 ? 'delta-pos' : '';
+    const shdCell = final
+      ? `${entering.shields}→${final.shields} <span class="${shdCls}">(${fmtSigned(delta.shields)})</span>`
+      : `${entering.shields} <span class="${shdCls}">(${fmtSigned(delta.shields)})</span>`;
+    const crewCell = final
+      ? `${entering.crew}→${final.crew} <span class="${crewCls}">(${fmtSigned(delta.crew)})</span>`
+      : `${entering.crew} <span class="${crewCls}">(${fmtSigned(delta.crew)})</span>`;
+    return `<tr><td><a href="#${escape(serviceAnchor(delta.campaignShipId))}">${escape(nameFor(delta.campaignShipId))}</a></td>`
+      + `<td class="debrief-status ${status.toLowerCase()}">${status}</td>`
+      + `<td>${shdCell}</td>`
+      + `<td>${crewCell}</td>`
+      + `<td>${notes.length ? escape(notes.join(' · ')) : 'Intact'}</td></tr>`;
   });
+  for (const prizeId of prizeSet) {
+    if (engagement.deltas.some((d) => d.campaignShipId === prizeId)) continue;
+    const final = engagement.afterFleet.find((ship) => ship.campaignShipId === prizeId);
+    const scars = scarCountOf(final);
+    rows.push(`<tr><td><a href="#${escape(serviceAnchor(prizeId))}">${escape(nameFor(prizeId))}</a></td>`
+      + `<td class="debrief-status prize">Prize</td>`
+      + `<td>${final ? final.shields : '—'}</td>`
+      + `<td>${final ? final.crew : '—'}</td>`
+      + `<td>${scars > 0 ? `${scars} scar${scars === 1 ? '' : 's'}` : 'Captured'}</td></tr>`);
+  }
+  const deltaTable = rows.length
+    ? `<div class="debrief-table-wrap"><table class="debrief-table" aria-label="After-action fleet condition deltas"><thead><tr><th scope="col">Hull</th><th scope="col">Status</th><th scope="col">Shields</th><th scope="col">Crew</th><th scope="col">Systems / Scars</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+    : '';
   const available = atDockyard(campaign);
   const overhauls = available ? dockyardOffers(campaign).filter((offer) => offer.kind === 'systems') : [];
   return `<details class="engagement-debrief" id="${escape(debriefAnchor(engagement.battleId))}"${open ? ' open' : ''}><summary>Debrief · ${escape(engagement.name)} · ${escape(engagement.outcome)}</summary>`
@@ -67,7 +116,7 @@ export const engagementDebriefHtml = (campaign, engagement = presentedEngagement
     + (engagement.scope === 'garrison' ? '<p>Offscreen garrison engagement; the carried fleet did not participate. Individual garrison service details unavailable.</p>' : `<p>Survivors: ${hullList(engagement.survivors)}. Losses: ${hullList(engagement.losses)}. Newly carried prizes: ${hullList(engagement.prizes)}.</p>`)
     + (!engagement.entryAvailable ? '<p class="menu-sub">Entering condition unavailable for this older engagement; new damage cannot be reconstructed.</p>' : '')
     + (!engagement.detailAvailable ? '<p class="menu-sub">Detailed event history unavailable; recorded final conditions and economy are shown.</p>' : '')
-    + (deltas.length ? `<ul>${deltas.join('')}</ul>` : '')
+    + deltaTable
     + (engagement.milestones.length ? `<p>Confirmed milestones</p><ul>${engagement.milestones.map((fact) => `<li>${escape(serviceMilestoneText(fact, campaign))}</li>`).join('')}</ul>` : '')
     + `<p>Capture reward ${engagement.credits.reward} cr · bounty ${engagement.credits.bounty} cr · balance ${engagement.credits.before} → ${engagement.credits.after} cr. Current balance ${campaign.credits} cr.</p>`
     + `<p><a href="#sector-fleet-records">Inspect veterans</a> · <a href="#sector-map">Return to routes</a>${available ? ' · <a href="#sector-dockyard">Dockyard offers</a>' : ' · dockyard available on Federation-held ground'}.</p>`
@@ -95,10 +144,19 @@ export const sectorLayout = (sector, view = SECTOR_VIEW) => {
   }
   const positions = new Map();
   const usableWidth = view.width - 2 * view.marginX;
+  const minY = view.marginY + 26;
+  const maxY = view.height - view.marginY - 22;
   for (const [column, nodes] of byColumn) {
     const x = Math.round(view.marginX + (column * usableWidth) / (SECTOR.columns - 1));
+    const band = (maxY - minY) / (nodes.length + 1);
+    const maxJitter = nodes.length > 1 ? Math.min(14, Math.floor(band * 0.22)) : 0;
+    let prevY = -Infinity;
     nodes.forEach((node, index) => {
-      const y = Math.round(((index + 1) * view.height) / (nodes.length + 1));
+      const baseY = minY + (index + 1) * band;
+      const hash = fnv1a(`${node.id}:${node.name}:${column}`);
+      const jitter = maxJitter > 0 ? ((hash % (maxJitter * 2 + 1)) - maxJitter) : 0;
+      const y = Math.max(minY, Math.min(maxY, Math.max(prevY + 42, Math.round(baseY + jitter))));
+      prevY = y;
       positions.set(node.id, { x, y });
     });
   }
@@ -109,18 +167,32 @@ const TYPE_LABELS = Object.freeze({ home: 'home system', battle: 'garrison', obj
 
 const nodeRadius = (node) => (node.type === 'home' ? 12 : node.type === 'objective' ? 9 : node.type === 'battle' ? 8 : 5);
 
+const sectorStarfieldSvg = (seed, view) => {
+  const stars = [];
+  for (let i = 0; i < 48; i += 1) {
+    const h = fnv1a(`${seed ?? 'sector'}:star:${i}`);
+    const sx = (h % (view.width - 16)) + 8;
+    const sy = ((h >>> 10) % (view.height - 16)) + 8;
+    const r = ((h >>> 20) % 3 === 0 ? 1.35 : 0.85);
+    const o = (0.18 + ((h >>> 24) % 45) / 100).toFixed(2);
+    stars.push(`<circle cx="${sx}" cy="${sy}" r="${r}" opacity="${o}"></circle>`);
+  }
+  return `<g class="sector-starfield" aria-hidden="true">${stars.join('')}</g>`;
+};
+
 /**
- * The star chart SVG: routes first (so nodes sit on top), then one group per
- * node wearing its owner's alliance class — home systems a double ring,
- * supply objectives a diamond, garrisons a disc, empty systems a hollow dot —
- * with the fleet's dashed marker around the node it stands on. Routes out of
- * the current node draw bright; adjacent nodes read as reachable.
+ * The star chart SVG: deterministic starfield and routes first (so nodes sit on
+ * top), then one group per node wearing its owner's alliance class — home systems
+ * a double ring, supply objectives a diamond, garrisons a disc, empty systems a
+ * hollow dot — with the fleet's dashed marker around the node it stands on.
+ * Allegiance badges sit directly above each node, off incoming route lines.
  */
 export const sectorSvg = (campaign, { selectedId = null } = {}) => {
   const view = SECTOR_VIEW;
   const positions = sectorLayout(campaign.sector, view);
   const current = campaign.currentNode;
   const adjacent = new Set(linksFrom(campaign.sector, current));
+  const raidNodeId = campaign.threat?.nodeId ?? null;
   const links = [];
   for (const node of campaign.sector.nodes) {
     const from = positions.get(node.id);
@@ -133,10 +205,13 @@ export const sectorSvg = (campaign, { selectedId = null } = {}) => {
   }
   const glyphs = campaign.sector.nodes.map((node) => {
     const { x, y } = positions.get(node.id);
+    const raided = raidNodeId === node.id;
+    const hasDockyard = node.owner === 'Federation';
     const classes = ['sector-node', node.owner ?? 'Unowned', `type-${node.type}`];
     if (node.id === current) classes.push('current');
     if (adjacent.has(node.id)) classes.push('reachable');
     if (node.id === selectedId) classes.push('selected');
+    if (raided) classes.push('raided');
     const radius = nodeRadius(node);
     const hit = `<circle class="sector-hit" r="${Math.max(22, radius + 12)}"></circle>`;
     const shape = node.type === 'home'
@@ -147,12 +222,14 @@ export const sectorSvg = (campaign, { selectedId = null } = {}) => {
     const held = node.owner ? (node.owner === 'Federation' ? 'Federation-held' : `held by ${node.owner}`) : 'unclaimed';
     const safeName = escape(node.name);
     const safeId = escape(node.id);
-    const title = `<title>${safeName} — ${TYPE_LABELS[node.type]}, ${escape(held)}${node.budget ? `, garrison budget ${node.budget}` : ''}</title>`;
+    const title = `<title>${safeName} — ${TYPE_LABELS[node.type]}, ${escape(held)}${hasDockyard ? ', dockyard access' : ''}${raided ? `, under ${escape(campaign.threat.attacker)} raid` : ''}${node.budget ? `, garrison budget ${node.budget}` : ''}</title>`;
     const fleet = node.id === current ? `<circle class="fleet-marker" r="${radius + 6}"></circle>` : '';
-    const badge = `<g class="sector-allegiance" transform="translate(${-radius - 16},-6)">${factionBadgeSvg(node.owner ?? 'Unowned')}</g>`;
-    return `<g class="${classes.join(' ')}" data-node="${safeId}" transform="translate(${x},${y})" role="button" tabindex="0" aria-label="${safeName}, ${TYPE_LABELS[node.type]}, ${escape(held)}, ${escape(factionText(node.owner ?? 'Unowned'))}">${title}${hit}${fleet}${shape}${badge}<text class="sector-label" y="${radius + 16}">${safeName}</text></g>`;
+    const raidRing = raided ? `<circle class="raid-marker" r="${radius + 9}"></circle>` : '';
+    const dockPip = hasDockyard ? `<g class="sector-dock-pip" transform="translate(${radius + 6},${-radius - 4})" aria-hidden="true"><circle r="4.5"></circle><path d="M-2.2 0h4.4M0-2.2v4.4"></path></g>` : '';
+    const badge = `<g class="sector-allegiance" transform="translate(-6,${-radius - 18})">${factionBadgeSvg(node.owner ?? 'Unowned')}</g>`;
+    return `<g class="${classes.join(' ')}" data-node="${safeId}" transform="translate(${x},${y})" role="button" tabindex="0" aria-label="${safeName}, ${TYPE_LABELS[node.type]}, ${escape(held)}, ${escape(factionText(node.owner ?? 'Unowned'))}${hasDockyard ? ', dockyard' : ''}${raided ? ', under raid' : ''}">${title}${hit}${raidRing}${fleet}${shape}${dockPip}${badge}<text class="sector-label" y="${radius + 16}">${safeName}</text></g>`;
   });
-  return `<svg viewBox="0 0 ${view.width} ${view.height}" role="group" aria-label="Sector systems and routes">${links.join('')}${glyphs.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${view.width} ${view.height}" role="group" aria-label="Sector systems and routes">${sectorStarfieldSvg(campaign.seed, view)}${links.join('')}${glyphs.join('')}</svg>`;
 };
 
 const recordLine = (record, campaign) => {
@@ -196,15 +273,56 @@ export const sectorSideHtml = (campaign, selectedId = null) => {
     buttons.push(`<button type="button" class="secondary tiny" data-sector-action="auto" data-node="${escape(node.id)}">Auto-resolve</button>`);
   }
   if (buttons.length) lines.push(`<div class="sector-actions">${buttons.join('')}</div>`);
-  // The between-battles dockyard (round 27a): only where the fleet stands on
-  // Federation-held ground. Offers are re-derived on every paint and each
-  // button carries its offer id — buyDockyard re-prices from the campaign, so
-  // a stale click can never spend credits the panel did not show.
+  // The between-battles dockyard (round 27a): grouped by ship for repairs/refits
+  // with a dedicated Commission New Hull section below. Every button keeps its
+  // exact offer id so buyDockyard re-prices authoritatively from campaign state.
   if (atDockyard(campaign)) {
     const offers = dockyardOffers(campaign);
+    const shipOffers = new Map();
+    const commissions = [];
+    for (const offer of offers) {
+      if (offer.kind === 'buy') commissions.push(offer);
+      else if (offer.recordId) {
+        if (!shipOffers.has(offer.recordId)) shipOffers.set(offer.recordId, []);
+        shipOffers.get(offer.recordId).push(offer);
+      }
+    }
+    const shortOfferLabel = (offer) => {
+      if (offer.kind === 'shields') return offer.label.replace(/^Repair .*?'s shields/, 'Repair shields');
+      if (offer.kind === 'crew') return offer.label.replace(/^Recrew .+? \(/, 'Recrew (');
+      if (offer.kind === 'systems') return offer.label.replace(/^Overhaul .*?'s systems/, 'Overhaul systems');
+      if (offer.kind === 'bay') return 'Rebuild drone bay';
+      if (offer.kind === 'refit') return offer.label.split(' — ')[0];
+      return offer.label;
+    };
+    const renderOfferBtn = (offer, extra = '') => `<button type="button" class="secondary tiny" data-sector-action="buy" data-offer="${escape(offer.id)}"${offer.cost > campaign.credits ? ' disabled' : ''} title="${escape(offer.label)} (${offer.cost} credits)">${escape(shortOfferLabel(offer))} · ${offer.cost} cr${extra}</button>`;
+    const shipGroups = campaign.fleet.map((record) => {
+      const list = shipOffers.get(record.id);
+      if (!list?.length) return '';
+      const tpl = SHIP_TEMPLATES[record.kind];
+      const repairs = list.filter((offer) => offer.kind !== 'refit');
+      const refits = list.filter((offer) => offer.kind === 'refit');
+      const stats = tpl ? `Shd ${record.shields}/${tpl.shields} · Crew ${record.crew}/${tpl.crew}` : `Shd ${record.shields} · Crew ${record.crew}`;
+      return `<div class="dockyard-ship-group">`
+        + `<div class="dockyard-ship-head"><b>${escape(record.name)}</b> <i>${escape(record.className)}</i> <span class="dockyard-ship-stats">${stats}</span></div>`
+        + (repairs.length ? `<div class="dockyard-btn-row">${repairs.map((offer) => renderOfferBtn(offer)).join('')}</div>` : '')
+        + (refits.length ? `<div class="dockyard-refits"><span class="dockyard-sub-label">Refits</span><div class="dockyard-btn-row">${refits.map((offer) => renderOfferBtn(offer)).join('')}</div></div>` : '')
+        + `</div>`;
+    }).filter(Boolean).join('');
+    const commissionHtml = commissions.length
+      ? `<div class="dockyard-commissions"><h4 class="dockyard-section-title">Commission new hull</h4><div class="dockyard-commission-list">${commissions.map((offer) => {
+        const tpl = SHIP_TEMPLATES[offer.classKind];
+        const specs = tpl
+          ? (offer.classKind === 'carrier'
+            ? `Shd ${tpl.shields} · Crew ${tpl.crew} · Trp ${tpl.systems.transporter}`
+            : `Shd ${tpl.shields} · Crew ${tpl.crew} · Eng ${tpl.systems.engines} · Phs ${tpl.systems.phasers}`)
+          : '';
+        return `<button type="button" class="secondary tiny dockyard-commission-btn" data-sector-action="buy" data-offer="${escape(offer.id)}"${offer.cost > campaign.credits ? ' disabled' : ''} title="${escape(offer.label)} (${offer.cost} credits)"><span>${escape(offer.label)} · ${offer.cost} cr</span>${specs ? `<small class="dockyard-specs">${escape(specs)}</small>` : ''}</button>`;
+      }).join('')}</div></div>`
+      : '';
     lines.push(`<details class="campaign-dockyard" id="sector-dockyard"><summary>Dockyard offers · ${campaign.credits} credits to spend</summary>`);
     lines.push(offers.length
-      ? `<div class="sector-actions dockyard">${offers.map((offer) => `<button type="button" class="secondary tiny" data-sector-action="buy" data-offer="${escape(offer.id)}"${offer.cost > campaign.credits ? ' disabled' : ''} title="${offer.cost} credits">${escape(offer.label)} · ${offer.cost} cr</button>`).join('')}</div>`
+      ? `<div class="dockyard-grouped">${shipGroups}${commissionHtml}</div>`
       : '<p class="menu-sub">The fleet is in perfect order — nothing to buy.</p>');
     lines.push('</details>');
   }
@@ -247,7 +365,7 @@ export const renderSectorScreen = (campaign, { selectedId = null } = {}) => {
   const pageScroll = globalThis.window ? { x: window.scrollX, y: window.scrollY } : null;
   const legend = document.querySelector('#sector-legend');
   if (legend) legend.innerHTML = ['Federation', 'Axis', 'Bloc', 'Cabal', 'Unowned'].map((faction) => factionBadgeHtml(faction)).join('')
-    + '<span>◉ home · ◆ supply objective · ● garrison · ○ empty</span><span class="legend-note">Dashed ring: your fleet · bright routes: reachable systems</span>';
+    + '<span>◉ home · ◆ supply objective · ● garrison · ○ empty · ⊕ dockyard</span><span class="legend-note">Dashed ring: your fleet · red pulse: raid · bright routes: reachable systems</span>';
   const meta = document.querySelector('#sector-meta');
   if (meta) meta.textContent = `Seed ${campaign.seed} · turn ${campaign.turn} · credits ${campaign.credits} · ${campaign.fleet.length} hulls`;
   const map = document.querySelector('#sector-map');

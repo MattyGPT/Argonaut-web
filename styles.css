@@ -8,10 +8,11 @@
   --muted: #8cb2c9;
   --line: #28445c;
   --cyan: #69e4ff;
+  --gold: #f5cf78;
   --fed: #75e6a1;
   --axis: #ff8d8d;
-  --bloc: #f5cf78;
-  --cabal: #bc9aff;
+  --bloc: #bc9aff;
+  --cabal: #f5cf78;
 }
 
 * {
@@ -72,10 +73,10 @@ button.secondary {
 .topbar {
   max-width: 2560px;
   margin: auto;
-  padding: .45rem 1.4rem;
+  padding: .22rem 1.4rem;
   display: flex;
   justify-content: space-between;
-  gap: .8rem;
+  gap: .65rem;
   align-items: center;
   border-bottom: 1px solid #1a334a;
 }
@@ -83,8 +84,9 @@ button.secondary {
 .topbar > div:first-child {
   display: flex;
   align-items: baseline;
-  gap: .65rem;
-  flex-wrap: wrap;
+  gap: .55rem;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 h1, h2, p {
@@ -92,41 +94,167 @@ h1, h2, p {
 }
 
 h1 {
-  font-size: clamp(1.05rem, 1.8vw, 1.35rem);
+  font-size: clamp(1rem, 1.5vw, 1.25rem);
   letter-spacing: .06em;
   color: var(--cyan);
+  white-space: nowrap;
 }
 
 .eyebrow {
   color: #6f9cb5;
-  font-size: .68rem;
-  letter-spacing: .12em;
+  font-size: .64rem;
+  letter-spacing: .1em;
   margin-bottom: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 1380px) {
+  .topbar .eyebrow { display: none; }
 }
 
 .top-actions {
   display: flex;
   align-items: center;
-  gap: .5rem;
+  gap: .4rem;
   color: #a9c7d8;
-  font-size: .74rem;
+  font-size: .73rem;
+  white-space: nowrap;
 }
 
 .top-actions button {
-  padding: .3rem .55rem;
+  padding: .25rem .48rem;
+}
+
+.display-popover {
+  position: relative;
+}
+
+.display-trigger {
+  list-style: none;
+  cursor: pointer;
+  border: 1px solid #537086;
+  background: transparent;
+  color: #b3cad8;
+  border-radius: 4px;
+  padding: .25rem .48rem;
+  user-select: none;
+}
+
+.display-trigger::-webkit-details-marker { display: none; }
+
+.display-trigger:hover,
+.display-trigger:focus-visible,
+.display-popover[open] > .display-trigger {
+  background: #1b4b69;
+  border-color: var(--cyan);
+  color: var(--cyan);
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.display-popover-body {
+  position: absolute;
+  right: 0;
+  top: calc(100% + .35rem);
+  z-index: 20;
+  min-width: 13.5rem;
+  display: grid;
+  gap: .45rem;
+  padding: .6rem .65rem;
+  background: #0a1727;
+  border: 1px solid var(--cyan);
+  border-radius: 6px;
+  box-shadow: 0 12px 32px #000b;
+  white-space: normal;
+}
+
+.display-popover-body button {
+  width: 100%;
+  text-align: left;
+}
+
+.display-check {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .74rem;
+  color: #cfe6f5;
+  cursor: pointer;
+}
+
+.display-select {
+  display: grid;
+  gap: .25rem;
+  font-size: .72rem;
+  color: #9dc0d5;
+}
+
+.display-select select {
+  background: #06101e;
+  color: #e7f7ff;
+  border: 1px solid #4a728d;
+  border-radius: 4px;
+  padding: .24rem .35rem;
+  font-size: .72rem;
+}
+
+body.classic .display-trigger {
+  background: #001400;
+  border-color: #145014;
+  color: #38ff38;
+  border-radius: 0;
+}
+
+body.classic .display-popover-body {
+  background: #000;
+  border-color: #38ff38;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.focus-pill {
+  position: absolute;
+  left: .5rem;
+  top: .5rem;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .22rem .35rem;
+  border-radius: 999px;
+  border: 1px solid var(--cyan);
+  background: rgba(8, 20, 35, .92);
+  box-shadow: 0 8px 24px #0009;
+}
+
+.focus-pill button.tiny {
+  padding: .14rem .45rem;
+  min-height: 0;
+  font-size: .68rem;
+}
+
+.focus-pill kbd {
+  color: var(--cyan);
+  margin-left: .15rem;
+}
+
+body.classic .focus-pill {
+  background: #000;
+  border-color: #38ff38;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 #game-root {
-  /* Readability pass (27c): the map column takes more of the page — a wider
-     viewport means more pixels per world unit at any zoom, which is what
-     separates a melee visually. */
+  /* Readability pass (27c) + Stream 3 space reclamation: give the tactical field
+     >=50% of the 1440x900 viewport while keeping journal and console legible. */
   max-width: 2560px;
   margin: 0 auto;
-  padding: .55rem 1.4rem .8rem;
+  padding: .18rem 1.4rem .25rem;
   display: grid;
-  grid-template-columns: minmax(220px, .42fr) minmax(420px, 2.3fr) minmax(270px, .62fr);
+  grid-template-columns: minmax(214px, .22fr) minmax(460px, 1fr) minmax(244px, .25fr);
   grid-template-areas: "log map console" "log report console";
-  gap: .65rem;
+  gap: .45rem;
 }
 
 .panel {
@@ -141,10 +269,10 @@ h1 {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: .5rem;
-  padding: .42rem .65rem;
+  gap: .45rem;
+  padding: .3rem .6rem;
   border-bottom: 1px solid var(--line);
-  font-size: .74rem;
+  font-size: .72rem;
   color: #95b8cf;
   text-transform: uppercase;
   letter-spacing: .08em;
@@ -348,47 +476,93 @@ body.classic .journal-identities { color: inherit; }
   color: #071019;
 }
 
-/* Round 33: a ship of the line wears its pixel-art sprite (modern view, ship-art
-   setting) instead of the disc+letter. The button sheds the filled disc but keeps
-   the faction ring — a 1px border plus glow in the alliance color — so identity
-   still reads at a glance alongside the minimap dot; the sprite carries detail.
-   Sizing rides the same --invzoom counter-scale the glyph uses (the button's
-   transform), so hulls hold a steady screen size while the field spreads. */
+/* Stream 3: de-boxed sprites with sleek tactical corner brackets & subtle tinted
+   under-halo disc, replacing the unrotated rounded-rectangle border and nested
+   GPU drop-shadow clutter. Sizing rides --invzoom while scaling by hull class. */
 .ship.has-sprite {
   width: auto;
   height: auto;
-  padding: 1px;
-  border-width: 1px;
-  border-radius: 6px;
-  background: transparent;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, currentColor 20%, transparent) 0%, color-mix(in srgb, currentColor 7%, transparent) 52%, transparent 72%);
+  box-shadow: none;
+}
+.ship.has-sprite:not(.drone) {
+  background-image:
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    radial-gradient(circle, color-mix(in srgb, currentColor 18%, transparent) 0%, color-mix(in srgb, currentColor 6%, transparent) 52%, transparent 72%);
+  background-size:
+    6px 1.5px, 1.5px 6px,
+    6px 1.5px, 1.5px 6px,
+    6px 1.5px, 1.5px 6px,
+    6px 1.5px, 1.5px 6px,
+    100% 100%;
+  background-position:
+    left 1px top 1px, left 1px top 1px,
+    right 1px top 1px, right 1px top 1px,
+    left 1px bottom 1px, left 1px bottom 1px,
+    right 1px bottom 1px, right 1px bottom 1px,
+    center;
+  background-repeat: no-repeat;
+}
+.ship.has-sprite.command-ship {
+  border: 1px dashed color-mix(in srgb, var(--cyan) 78%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--cyan) 34%, transparent);
+}
+.ship.has-sprite.vacant {
+  border: 1px dashed #b5c1ca;
+  border-radius: 50%;
+}
+.ship.has-sprite.surrendered {
+  border: 1px dotted #8fa3ad;
+  border-radius: 50%;
 }
 .ship.has-sprite .sprite {
   display: block;
-  /* Constant LONG side (every shipped asset is wider than tall, bloc's
-     included after the baked 90° normalization), height off the silhouette.
-     A fixed height instead made the near-square federation battle cruiser
-     (64x62) the smallest box on the field while wide hulls stretched —
-     Matt's play-test 2026-09-29; the BC is the biggest hull in the art. */
-  width: 3rem;
+  width: 2.9rem;
   height: auto;
-  image-rendering: pixelated;
-  filter: drop-shadow(0 0 2px currentColor);
+  image-rendering: auto;
+  filter: none;
   /* Round 34: heading-true rotation — the asset bows right, so --rot off
      ship.facing is the whole transform; app.js refreshes it per frame in a
      real-time war so the hull swings with its course between renders. */
   transform: rotate(var(--rot, 0deg));
 }
 
-/* Xanadu is a starbase, not a hull: it reads bigger than a battle cruiser
-   (batch-2 art, round 34). Radially symmetric, so rotation never applies. */
+/* Class-scaled sprite hierarchy (Stream 3): capital ships read authoritative,
+   escorts lean, drones tiny — while keeping crowd declutter overlap-free. */
+.ship.has-sprite[data-hull-class="starbase"] .sprite,
 .ship.has-sprite .sprite[src$="/starbase.png"] {
-  width: 4.2rem;
+  width: 4.4rem;
 }
-
-/* A drone sprite stays a small dot-scale marker, a touch bigger than the old
-   disc so the arrowhead reads; merchants ride the hull default. */
+.ship.has-sprite[data-hull-class="battle-cruiser"] .sprite,
+.ship.has-sprite .sprite[src$="/battle-cruiser.png"] {
+  width: 3.4rem;
+}
+.ship.has-sprite[data-hull-class="carrier"] .sprite,
+.ship.has-sprite .sprite[src$="/carrier.png"] {
+  width: 3.2rem;
+}
+.ship.has-sprite[data-hull-class="cruiser"] .sprite,
+.ship.has-sprite[data-hull-class="artillery"] .sprite,
+.ship.has-sprite[data-hull-class="merchant"] .sprite {
+  width: 2.9rem;
+}
+.ship.has-sprite[data-hull-class="interceptor"] .sprite,
+.ship.has-sprite .sprite[src$="/interceptor.png"] {
+  width: 2.45rem;
+}
+.ship.has-sprite[data-hull-class="scout"] .sprite,
+.ship.has-sprite .sprite[src$="/scout.png"] {
+  width: 2.25rem;
+}
+.ship.has-sprite[data-hull-class="drone"] .sprite,
 .ship.has-sprite .sprite[src$="/drone.png"] {
-  width: 1.4rem;
+  width: 1.45rem;
 }
 
 /* Battle scarring (P3): the frame's own record of every volley that reached it,
@@ -409,7 +583,7 @@ body.classic .journal-identities { color: inherit; }
    for prefers-reduced-motion to suppress and nothing for the frame loop to touch. */
 .ship .scarring {
   position: absolute;
-  inset: 1px;
+  inset: 2px;
   pointer-events: none;
   transform: rotate(var(--rot, 0deg));
   background-repeat: no-repeat;
@@ -429,10 +603,10 @@ body.classic .journal-identities { color: inherit; }
    `scarWearClass`, never off current condition, so a repaired hull stays dull
    until the yard refinishes it. */
 .ship.battle-worn .sprite {
-  filter: drop-shadow(0 0 2px currentColor) saturate(.76) brightness(.88);
+  filter: saturate(.76) brightness(.88);
 }
 .ship.battle-worn-heavy .sprite {
-  filter: drop-shadow(0 0 2px currentColor) saturate(.55) brightness(.76) contrast(1.08);
+  filter: saturate(.55) brightness(.76) contrast(1.08);
 }
 
 /* At compact density the art is dropped for a letter disc, so the decals have
@@ -499,7 +673,7 @@ body.classic .journal-identities { color: inherit; }
 }
 
 .range-ring.photons {
-  border-color: var(--bloc);
+  border-color: var(--gold);
 }
 
 .range-ring.engines {
@@ -553,10 +727,20 @@ body.classic .journal-identities { color: inherit; }
 .terrain.nebula { border-color: rgb(186 170 202 / var(--edge, .3)); }
 .terrain.asteroids { border-color: rgb(170 183 187 / var(--edge, .3)); border-style: dashed; }
 .terrain.ion-storm { border-color: rgb(195 160 109 / var(--edge, .3)); border-style: dotted; }
-.terrain-material { position: absolute; inset: 0; background: center / 100% 100% no-repeat; transform: rotate(var(--rotation)); image-rendering: pixelated; opacity: .85; }
+.terrain-material { position: absolute; inset: 0; background: center / 100% 100% no-repeat; transform: rotate(var(--terrain-rot, var(--rotation, 0deg))) scaleX(var(--terrain-flip, 1)); image-rendering: auto; opacity: .85; }
 .nebula .terrain-material { background-image: url('assets/terrain/nebula-v2.png'); }
 .asteroids .terrain-material { background-image: url('assets/terrain/asteroids-v2.png'); }
 .ion-storm .terrain-material { background-image: url('assets/terrain/ion-storm-v2.png'); }
+.relay .terrain-material {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: clamp(28px, 60%, 54px);
+  height: clamp(28px, 60%, 54px);
+  transform: translate(-50%, -50%) scale(var(--invzoom, 1));
+  background-image: url('assets/terrain/relay-v2.png');
+  opacity: .95;
+}
 .storm-core {
   position: absolute; left: 50%; top: 50%; width: var(--core); height: var(--core);
   transform: translate(-50%, -50%); border-radius: 50%;
@@ -565,17 +749,17 @@ body.classic .journal-identities { color: inherit; }
 }
 .terrain-controls {
   display: flex;
-  gap: .4rem;
-  padding: .22rem .55rem;
+  gap: .35rem;
+  padding: .14rem .5rem;
   flex-wrap: wrap;
   align-items: center;
-  font-size: .7rem;
+  font-size: .68rem;
   border-bottom: 1px solid var(--line);
 }
 .terrain-controls button.tiny {
-  padding: .14rem .42rem;
+  padding: .1rem .38rem;
   min-height: 0;
-  font-size: .68rem;
+  font-size: .66rem;
 }
 .terrain-controls select {
   background: #06101e;
@@ -638,9 +822,9 @@ body.classic .journal-identities { color: inherit; }
    living hulls for the eye. Letters and classic keep the '+'. */
 .wreck .wreck-sprite {
   display: block;
-  width: 2.4rem;
+  width: 2.5rem;
   height: auto;
-  image-rendering: pixelated;
+  image-rendering: auto;
   filter: grayscale(.45) brightness(.8);
 }
 
@@ -668,7 +852,7 @@ body.classic .journal-identities { color: inherit; }
 .legend-swatch img {
   width: 1.15rem;
   height: auto;
-  image-rendering: pixelated;
+  image-rendering: auto;
   vertical-align: middle;
 }
 
@@ -870,8 +1054,49 @@ body.classic .journal-identities { color: inherit; }
   text-align: left;
 }
 
+#ship-menu .menu-tabs {
+  display: flex;
+  gap: .25rem;
+  margin: 0 0 .45rem;
+  padding-bottom: .35rem;
+  border-bottom: 1px solid var(--line);
+}
+
+#ship-menu .menu-tabs button[role="tab"] {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: .2rem .4rem;
+  font-size: .7rem;
+  text-align: center;
+}
+
+#ship-menu .menu-tabs button[role="tab"][aria-selected="true"] {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(27, 75, 105, .42);
+  font-weight: 700;
+}
+
+#ship-menu .menu-tab-panel[hidden] {
+  display: none;
+}
+
+#ship-menu .menu-tab-panel .schematic {
+  margin-top: .2rem;
+  padding-top: .25rem;
+  border-top: 0;
+  max-height: none;
+  overflow-y: visible;
+}
+
 #ship-menu .order-grid {
   margin-top: 0;
+}
+
+body.classic #ship-menu .menu-tabs button[role="tab"][aria-selected="true"] {
+  background: #0c3c0c;
+  border-color: #38ff38;
+  color: #baffba;
 }
 
 body.classic #ship-menu {
@@ -1133,7 +1358,7 @@ body.classic #map-legend {
 }
 
 .legend-swatch.ring-phasers { border: 1px dashed var(--axis); }
-.legend-swatch.ring-photons { border: 1px dashed var(--bloc); }
+.legend-swatch.ring-photons { border: 1px dashed var(--gold); }
 .legend-swatch.ring-engines { border: 1px dashed var(--cyan); }
 .legend-swatch.ring-dock { border: 1px dashed var(--fed); }
 .legend-swatch.threat { outline: 2px solid #ff5d5d; outline-offset: 1px; }
@@ -1153,7 +1378,7 @@ body.classic #map-legend {
 }
 
 .legend-swatch.star-ace {
-  color: var(--bloc);
+  color: var(--gold);
   font-size: .7rem;
   text-shadow: 0 0 5px currentColor;
 }
@@ -1306,15 +1531,55 @@ body.classic .legend-swatch.stance-evasive { background: #40e0ff; box-shadow: no
 }
 
 .fx-photon {
-  fill: var(--bloc);
+  fill: var(--gold);
 }
 
 .fx-boom {
   fill: none;
-  stroke: var(--bloc);
+  stroke: var(--gold);
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
   animation: fx-boom .56s ease-out forwards;
+}
+
+.fx-ambient {
+  opacity: .55;
+}
+
+.fx-phaser.fx-ambient,
+.fx-ion.fx-ambient {
+  animation-name: fx-fade-ambient;
+}
+
+@keyframes fx-fade-ambient {
+  from { opacity: .55; }
+  to { opacity: 0; }
+}
+
+.fx-callout {
+  font-family: inherit;
+  font-size: 2.8px;
+  font-weight: 700;
+  fill: #eaf6ff;
+  paint-order: stroke;
+  stroke: #050a13;
+  stroke-width: .7px;
+  text-anchor: middle;
+  pointer-events: none;
+  animation: fx-callout-rise .95s ease-out forwards;
+}
+
+.fx-callout.breach {
+  fill: var(--gold);
+}
+
+.fx-callout.disabled {
+  fill: var(--axis);
+}
+
+@keyframes fx-callout-rise {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-2.4px); }
 }
 
 .fx-boom.small {
@@ -1415,11 +1680,93 @@ body.classic .legend-swatch.stance-evasive { background: #40e0ff; box-shadow: no
    scrolls. Native details retain expansion and keyboard access across redraws. */
 #console { display: flex; flex-direction: column; min-height: 0; }
 #console > .panel-title, .console-primary, .console-readiness, #console > .status { flex: 0 0 auto; }
-#console > .status { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem .65rem; padding: .65rem .75rem; }
+#console > .status { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem .6rem; padding: .5rem .75rem; }
 #console .command-identity { grid-column: 1 / -1; }
-#console .status-row { gap: .4rem; padding-bottom: .2rem; }
-.console-readiness { padding: .35rem .75rem .55rem; font-size: .8rem; line-height: 1.4; color: var(--cyan); }
-.console-primary .command-grid { padding: .6rem .75rem; }
+#console .status-row { gap: .4rem; padding-bottom: .18rem; }
+#console .status-metered { display: grid; gap: .2rem; padding-bottom: .22rem; }
+#console .status-meter-head { display: flex; justify-content: space-between; gap: .4rem; }
+.status-meter {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(127, 175, 206, .18);
+  overflow: hidden;
+}
+.status-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fed);
+  transition: width .2s ease;
+}
+.status-meter-fill.warn { background: var(--gold); }
+.status-meter-fill.crit { background: var(--axis); }
+body.classic .status-meter { border: 1px solid #145014; background: #001400; border-radius: 0; }
+body.classic .status-meter-fill { background: #38ff38; border-radius: 0; }
+body.classic .status-meter-fill.warn { background: #ffe040; }
+body.classic .status-meter-fill.crit { background: #ff4040; }
+.damaged-systems {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding-top: .12rem;
+}
+.dmg-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .08rem .38rem;
+  border-radius: 999px;
+  font-size: .66rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+  border: 1px solid rgba(245, 207, 120, .55);
+  background: rgba(245, 207, 120, .14);
+  color: var(--gold);
+}
+.dmg-pill.out {
+  border-color: rgba(255, 118, 97, .65);
+  background: rgba(255, 118, 97, .18);
+  color: #ff9c8e;
+}
+body.classic .dmg-pill { border-radius: 0; background: #000; border-color: #ffe040; color: #ffe040; }
+body.classic .dmg-pill.out { border-color: #ff4040; color: #ff4040; }
+.console-readiness { padding: .28rem .75rem .42rem; font-size: .78rem; line-height: 1.38; color: var(--cyan); }
+.volley-window-pill {
+  display: inline-block;
+  padding: .06rem .38rem;
+  margin-right: .25rem;
+  border-radius: 3px;
+  border: 1px solid var(--gold);
+  background: rgba(245, 207, 120, .2);
+  color: var(--gold);
+  font-size: .66rem;
+  font-weight: 700;
+  letter-spacing: .07em;
+  vertical-align: middle;
+}
+body.classic .volley-window-pill { background: #000; border-radius: 0; }
+.cooldown-track {
+  display: block;
+  height: 4px;
+  margin-top: .26rem;
+  border-radius: 999px;
+  background: rgba(105, 228, 255, .18);
+  overflow: hidden;
+}
+.cooldown-fill {
+  display: block;
+  height: 100%;
+  background: var(--cyan);
+  transition: width .12s linear;
+}
+.cooldown-track.cycling .cooldown-fill { background: var(--gold); }
+body.classic .cooldown-track { border: 1px solid #145014; background: #000; border-radius: 0; }
+body.classic .cooldown-fill { background: #38ff38; }
+body.classic .cooldown-track.cycling .cooldown-fill { background: #ffe040; }
+.console-primary .command-grid { padding: .45rem .75rem; gap: .32rem; }
+.console-primary .command-grid button { min-height: 2rem; padding: .3rem .5rem; font-size: .74rem; }
+.command-control.slot-spent > button { opacity: .55; border-style: dashed; }
 .console-secondary { min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); }
 .console-section { border-bottom: 1px solid var(--line); }
 .console-section summary { padding: .55rem .75rem; font-size: .8rem; color: #d8efff; cursor: pointer; }
@@ -1444,7 +1791,7 @@ body.classic .console-section summary { color: inherit; }
   /* A flex item with an auto cross-axis margin is not stretched, so the
      centered blocks keep the width they have in block flow. */
   .topbar, .campaign-bar, #game-root, #sector-root { width: 100%; }
-  #game-root { flex: 1 1 0; min-height: 0; padding-bottom: .65rem; grid-template-rows: minmax(0, 1fr) minmax(8.5rem, .25fr); }
+  #game-root { flex: 1 1 0; min-height: 0; padding-bottom: .35rem; grid-template-rows: minmax(0, 1fr) minmax(7rem, .21fr); }
   .map-panel { display: flex; flex-direction: column; min-height: 0; }
   .map-panel > .panel-title, .map-legend { flex: 0 0 auto; }
   #map { flex: 1 1 auto; min-height: 0; aspect-ratio: auto; }
@@ -1453,6 +1800,13 @@ body.classic .console-section summary { color: inherit; }
   #game-root:has(#terrain-toggle:not([hidden])) { min-height: 760px; }
   .terrain-controls { flex: 0 0 auto; }
   #report { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}
+
+@media (min-width: 1101px) and (min-height: 821px) {
+  #game-root {
+    grid-template-columns: minmax(202px, .19fr) minmax(460px, 1fr) minmax(242px, .23fr);
+    grid-template-rows: minmax(0, 1fr) minmax(3.6rem, .08fr);
+  }
 }
 
 /* Collapsible panels & Focus Mode (desktop & mobile) */
@@ -1535,7 +1889,7 @@ body.focus-mode #game-root {
 }
 
 .alert-yellow {
-  color: var(--bloc);
+  color: var(--gold);
 }
 
 .alert-red {
@@ -1709,8 +2063,8 @@ body.focus-mode #game-root {
 
 .report {
   grid-area: report;
-  min-height: 4.5rem;
-  padding: .55rem .75rem;
+  min-height: 3.4rem;
+  padding: .4rem .65rem;
 }
 
 .report-head {
@@ -1746,20 +2100,76 @@ body.focus-mode #game-root {
   min-height: 0;
 }
 
-.log-panel > .panel-title { gap: .75rem; }
+.log-panel > .panel-title { gap: .3rem .45rem; flex-wrap: wrap; }
+.log-panel > .panel-title .panel-meta { flex-wrap: wrap; align-items: center; gap: .3rem .45rem; font-size: .68rem; }
+#log-meta { overflow-wrap: anywhere; }
 #time-pause-status { margin-inline-end: .4rem; }
 
-/* Your own decisions stay above the fleet traffic, with independent scrolling.
-   Fixed bounds keep long command histories from shrinking the tactical map. */
-#command-history {
-  flex: 0 0 auto;
-  border-bottom: 2px solid var(--line);
-  background: #102b3c;
+/* Tabbed Battle Journal (Stream 3): one smooth scroll viewport replaces seven
+   cramped nested boxes, with crisp 1–2 line command cards and stardate-grouped
+   fleet traffic. */
+#battle-journal { overflow: hidden; }
+#battle-journal > .panel-title,
+#battle-journal > .playback-controls,
+#battle-journal > .journal-tabs,
+#battle-journal > #journal-history-status,
+#journal-latest { flex: 0 0 auto; }
+
+.journal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding: .35rem .5rem;
+  border-bottom: 1px solid var(--line);
+  background: rgba(8, 20, 34, .65);
 }
 
-#command-history h2 {
-  padding: .6rem .75rem .35rem;
-  font-size: .75rem;
+.journal-tabs button[role="tab"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: .22rem .38rem;
+  font-size: .69rem;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.journal-tabs button[role="tab"][aria-selected="true"] {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(27, 75, 105, .42);
+  font-weight: 700;
+}
+
+.tab-badge {
+  color: var(--cyan);
+  font-size: .64rem;
+}
+
+.tab-badge:empty {
+  display: none;
+}
+
+.journal-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.journal-pane {
+  min-height: 0;
+}
+
+#command-history {
+  background: rgba(16, 43, 60, .42);
+}
+
+#command-history h2,
+#battle-developments h2 {
+  padding: .35rem .6rem .2rem;
+  font-size: .7rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
   color: var(--cyan);
 }
 
@@ -1767,61 +2177,100 @@ body.focus-mode #game-root {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 14rem;
-  overflow-y: auto;
 }
 
 #command-log li {
-  padding: .5rem .75rem;
+  padding: 0;
   border-bottom: 1px solid var(--line);
-  font-size: .77rem;
-  line-height: 1.45;
+  font-size: .74rem;
+  line-height: 1.35;
   color: #effaff;
 }
 
-.command-stamp {
-  display: block;
-  margin-bottom: .25rem;
-  color: var(--cyan);
-  font-size: .68rem;
+#command-log li:not(.journal-card) {
+  padding: .35rem .6rem;
 }
 
-body.classic #command-history { background: #001a00; }
-body.classic #command-log li { color: inherit; }
+.command-stamp {
+  display: inline-block;
+  margin-right: .3rem;
+  margin-bottom: .1rem;
+  color: var(--cyan);
+  font-size: .66rem;
+}
 
-/* The own-action reader has its own fixed budget; expanding fleet reports or
-   history never pushes it out of the desktop viewport. */
-#battle-journal { overflow-y: auto; overscroll-behavior: contain; }
-#battle-journal > .panel-title { flex-wrap: wrap; flex: 0 0 auto; }
-#battle-journal > section, #battle-journal > details, #journal-latest { flex: 0 0 auto; }
-#battle-journal h2, #battle-journal h3 { padding: .5rem .75rem .3rem; font-size: .75rem; color: var(--cyan); }
-#battle-journal > details { border-top: 1px solid var(--line); }
-#battle-journal summary { padding: .55rem .75rem; cursor: pointer; font-size: .78rem; line-height: 1.4; }
+body.classic #command-history { background: #001400; }
+body.classic #command-log li { color: inherit; }
+body.classic .journal-tabs { background: #000; }
+body.classic .journal-tabs button[role="tab"][aria-selected="true"] {
+  background: #0c3c0c;
+  border-color: #38ff38;
+  color: #baffba;
+}
+
+#battle-journal h2, #battle-journal h3 { padding: .35rem .6rem .2rem; font-size: .72rem; color: var(--cyan); }
+#battle-journal summary { padding: .32rem .55rem; cursor: pointer; font-size: .74rem; line-height: 1.35; }
 #battle-journal summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
 #battle-journal ol { list-style: none; margin: 0; padding: 0; }
-#battle-journal .journal-card { border-bottom: 1px solid var(--line); font-size: .77rem; line-height: 1.45; }
-#battle-journal .journal-card > details > summary { padding: .45rem .65rem; }
+#battle-journal .journal-card { border-bottom: 1px solid var(--line); font-size: .74rem; line-height: 1.35; }
+#battle-journal .journal-card > details > summary { padding: .3rem .55rem; }
 #battle-journal .journal-card .command-stamp { display: inline-block; }
-#battle-journal .journal-defeat { display: block; margin: .35rem 0; padding: .3rem .4rem; border-left: 3px solid #ffad96; background: #562c294d; color: #ffd1c2; font-weight: 700; overflow-wrap: anywhere; }
+#battle-journal .journal-defeat { display: block; margin: .2rem 0; padding: .22rem .38rem; border-left: 3px solid #ffad96; background: #562c294d; color: #ffd1c2; font-weight: 700; overflow-wrap: anywhere; }
 #battle-journal .journal-defeat.friendly-loss { border-color: #ffcf70; color: #ffdf9e; background: #5c481e59; }
 body.classic #battle-journal .journal-defeat { color: inherit; border-color: currentColor; background: transparent; }
 .journal-summary { display: block; }
-#battle-journal .journal-card p { padding: .1rem .75rem .4rem; margin: 0; }
-.journal-state { display: block; color: #b8d5e7; font-size: .7rem; }
-.journal-filters { display: flex; flex-wrap: wrap; gap: .3rem; padding: .4rem .6rem; }
+#battle-journal .journal-card p { padding: .08rem .6rem .28rem; margin: 0; font-size: .72rem; }
+.journal-state { display: block; color: #b8d5e7; font-size: .68rem; }
+.journal-filters { display: flex; flex-wrap: wrap; gap: .25rem; padding: .35rem .55rem; }
 .journal-filters [aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
-.journal-note { padding: .2rem .75rem .5rem; color: #a9c7d8; font-size: .7rem; line-height: 1.4; }
-#journal-latest { margin: .4rem .6rem; align-self: flex-start; }
-#your-ship-effects { max-height: 6rem; overflow-y: auto; }
-#battle-developments-log { max-height: 8rem; overflow-y: auto; }
-#fleet-journal-log, #journal-log { max-height: 16rem; overflow-y: auto; }
+.journal-note { padding: .2rem .6rem .4rem; color: #a9c7d8; font-size: .69rem; line-height: 1.35; }
+#journal-latest { margin: .25rem .5rem; padding: .2rem .5rem; font-size: .7rem; align-self: flex-start; }
+#fleet-traffic > summary,
+#journal-expanded > summary {
+  font-size: .7rem;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: #8cb2c9;
+  border-bottom: 1px solid var(--line);
+}
+.fleet-stardate-group {
+  border-bottom: 1px solid var(--line);
+}
+.fleet-stardate-group > details > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .2rem .4rem;
+  background: rgba(12, 28, 46, .55);
+}
+.fleet-group-meta {
+  color: #9dc0d5;
+  font-size: .68rem;
+  font-weight: 600;
+}
+.fleet-group-preview {
+  color: #8cb2c9;
+  font-size: .69rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.fleet-group-list {
+  padding-left: .35rem;
+  border-left: 2px solid var(--line);
+}
+.legacy-reports-wrap {
+  border-top: 1px solid var(--line);
+}
 #fleet-unread { color: var(--cyan); }
 #fleet-traffic .log-scroll { position: static; }
-#fleet-traffic #log { position: static; max-height: 16rem; }
+#fleet-traffic #log { position: static; max-height: none; }
 body.classic .journal-state, body.classic .journal-note { color: inherit; }
 
 @media (max-width: 1100px), (max-height: 619px) {
   #battle-journal { overflow: visible; }
+  .journal-viewport { overflow: visible; }
   #battle-journal #command-log, #battle-journal #your-ship-effects,
   #battle-journal #battle-developments-log, #battle-journal #fleet-journal-log,
   #battle-journal #journal-log, #battle-journal #log { max-height: none; overflow: visible; }
@@ -1907,6 +2356,133 @@ dialog form {
 dialog h2 {
   color: var(--cyan);
   font-size: 1rem;
+}
+
+dialog a {
+  color: var(--cyan);
+  text-underline-offset: .15em;
+}
+
+dialog a:hover,
+dialog a:focus-visible {
+  color: #b7f4ff;
+}
+
+body.classic dialog a {
+  color: #baffba;
+}
+
+.mode-cards {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: .45rem;
+  min-width: 0;
+}
+
+.mode-card {
+  display: grid;
+  align-content: start;
+  gap: .18rem;
+  min-width: 0;
+  padding: .5rem .6rem;
+  text-align: left;
+  background: rgba(11, 26, 44, .75);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.mode-card strong {
+  font-size: .78rem;
+  color: #e6f6ff;
+}
+
+.mode-card span {
+  font-size: .68rem;
+  line-height: 1.35;
+  color: #93b4c8;
+  overflow-wrap: anywhere;
+}
+
+.mode-card[aria-pressed="true"] {
+  border-color: var(--cyan);
+  background: rgba(24, 66, 94, .62);
+  box-shadow: inset 0 0 0 1px rgba(105, 228, 255, .35);
+}
+
+.mode-card[aria-pressed="true"] strong {
+  color: var(--cyan);
+}
+
+body.classic .mode-card {
+  background: #001000;
+  border-radius: 0;
+  border-color: #145014;
+}
+
+body.classic .mode-card[aria-pressed="true"] {
+  background: #0c3c0c;
+  border-color: #38ff38;
+  box-shadow: none;
+}
+
+body.classic .mode-card strong,
+body.classic .mode-card span {
+  color: inherit;
+}
+
+.loadout-role {
+  display: block;
+  margin-top: .08rem;
+  font-size: .66rem;
+  color: #88acc1;
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+#loadout-summary {
+  margin: .2rem 0 0;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.onboarding-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem .8rem;
+  border-color: rgba(105, 228, 255, .45);
+  background: linear-gradient(90deg, rgba(16, 44, 68, .92), rgba(10, 24, 42, .92));
+}
+
+.onboarding-banner[hidden] {
+  display: none;
+}
+
+.onboarding-copy {
+  margin: 0;
+  font-size: .78rem;
+  color: #d8effc;
+}
+
+.onboarding-copy strong {
+  color: var(--cyan);
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+
+.onboarding-actions button {
+  margin: 0;
+}
+
+body.classic .onboarding-banner {
+  background: #001400;
+  border-color: #38ff38;
 }
 
 /* Setup keeps its actions in view; only the options area scrolls. */
@@ -2136,6 +2712,45 @@ body.classic #chronicle-text { background: #000; }
    is at its wrapping limit at 1600px. */
 .replay-panel h2 { margin: 0 0 .35rem; color: var(--cyan); font-size: .95rem; letter-spacing: .06em; text-transform: uppercase; }
 
+.replay-timeline {
+  margin: .4rem 0 .25rem;
+}
+
+.replay-scrubber-wrap {
+  position: relative;
+  display: grid;
+  gap: .2rem;
+}
+
+#replay-scrubber {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.replay-ticks {
+  position: relative;
+  height: .45rem;
+  pointer-events: none;
+}
+
+.replay-tick {
+  position: absolute;
+  top: 0;
+  width: 4px;
+  height: .45rem;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: var(--axis);
+  opacity: .9;
+}
+
+.replay-tick.Federation { background: var(--fed); }
+.replay-tick.Axis { background: var(--axis); }
+.replay-tick.Bloc { background: var(--bloc); }
+.replay-tick.Cabal { background: var(--cabal); }
+
 .replay-speed { display: inline-flex; align-items: center; gap: .4rem; font-size: .78rem; }
 
 #replay-link {
@@ -2158,6 +2773,42 @@ body.classic #replay-link { background: #000; }
 .action-explanation { display: block; color: #b9d2e1; font-size: .72rem; line-height: 1.4; overflow-wrap: anywhere; }
 #ship-menu .action-explanation { padding: 0 .15rem .2rem; }
 .target-explanation { margin: 0; }
+.shot-factors {
+  display: grid;
+  gap: .3rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(6, 16, 30, .82);
+  font-size: .74rem;
+  line-height: 1.45;
+  color: #cfe4f2;
+}
+.shot-factors[hidden] { display: none; }
+.shot-factors-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .35rem .6rem;
+}
+.shot-factors-hit { color: var(--cyan); font-weight: 700; font-size: .82rem; }
+.shot-factors-dmg { color: var(--gold); font-weight: 600; }
+.shot-factors-mods { display: flex; flex-wrap: wrap; gap: .25rem; }
+.shot-mod {
+  display: inline-block;
+  padding: .08rem .35rem;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: rgba(20, 48, 72, .5);
+  font-size: .68rem;
+  color: #b9d2e1;
+}
+.shot-mod.bonus { border-color: rgba(114, 241, 184, .45); color: var(--fed); }
+.shot-mod.penalty { border-color: rgba(255, 118, 97, .45); color: #ffab9e; }
+.shot-factors-arc { margin: 0; color: #9fc2d8; font-size: .71rem; }
+body.classic .shot-factors { background: #000; border-color: #145014; border-radius: 0; color: #9fdf9f; }
+body.classic .shot-mod { background: #001400; border-radius: 0; color: inherit; }
 
 .console-note {
   color: var(--cyan);
@@ -2208,6 +2859,7 @@ body.classic {
   --muted: #26b826;
   --line: #145014;
   --cyan: #38ff38;
+  --gold: #ffe040;
   --fed: #38ff38;
   --axis: #ff4040;
   --bloc: #ffe040;
@@ -2326,7 +2978,7 @@ body:not(.classic) .legend-scanlines {
   display: none;
 }
 
-#map::before {
+#map:not(.reimagined-map)::before {
   content: "";
   position: absolute;
   left: 0;
@@ -2338,7 +2990,7 @@ body:not(.classic) .legend-scanlines {
   pointer-events: none;
 }
 
-#map::after {
+#map:not(.reimagined-map)::after {
   content: "";
   position: absolute;
   top: 0;
@@ -2351,8 +3003,105 @@ body:not(.classic) .legend-scanlines {
 }
 
 body.classic #map::before, body.classic #map::after {
+  content: "";
+  position: absolute;
   background: #9fdf9f;
   opacity: .5;
+  pointer-events: none;
+}
+
+body.classic #map::before { left: 0; right: 0; top: 50%; height: 1px; }
+body.classic #map::after { top: 0; bottom: 0; left: 50%; width: 1px; }
+
+/* World-space sector grid ticks inside #map-field (Reimagined) + backdrop canvas hook */
+.map-backdrop-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.world-grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.world-grid line {
+  stroke: rgba(105, 228, 255, .1);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.world-grid .world-grid-tick {
+  stroke: rgba(105, 228, 255, .26);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+body.classic .world-grid { display: none; }
+
+.terrain-tooltip {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  max-width: 18rem;
+  padding: .28rem .5rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: rgba(6, 15, 28, .94);
+  color: #dff3ff;
+  font-size: .68rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px #0008;
+}
+
+body.classic .terrain-tooltip {
+  background: #000;
+  border-color: #145014;
+  color: #38ff38;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+#map.panning {
+  cursor: grabbing;
+}
+
+body.rt-paused #map {
+  box-shadow: inset 0 0 0 2px rgba(245, 207, 120, .72);
+}
+
+body.classic.rt-paused #map {
+  box-shadow: inset 0 0 0 2px #ffe040;
+}
+
+.rt-paused-badge {
+  position: absolute;
+  top: .45rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  pointer-events: none;
+  padding: .14rem .55rem;
+  border-radius: 999px;
+  border: 1px solid var(--gold);
+  background: rgba(15, 24, 38, .92);
+  color: var(--gold);
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+body.classic .rt-paused-badge {
+  background: #000;
+  border-radius: 0;
 }
 
 body.classic .ship {
@@ -2448,7 +3197,7 @@ body.classic .ship.has-order::before {
   position: absolute;
   right: -6px;
   bottom: -6px;
-  color: var(--bloc);
+  color: var(--gold);
   font-size: .6rem;
   line-height: 1;
   text-shadow: 0 0 5px currentColor;
@@ -2650,6 +3399,7 @@ body.classic .legend-swatch.lock-tractor {
   .fx-ion,
   .fx-splash,
   .fx-arcflare,
+  .fx-callout,
   .fx-terminal-destruction,
   .fx-terminal-surrender,
   .terminal-event {
@@ -2667,7 +3417,7 @@ dialog.guide {
 
 .guide-shell {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   max-height: inherit;
 }
 
@@ -2879,7 +3629,54 @@ body.classic .guide-body b {
   display: block;
   width: 100%;
   height: auto;
+  background: radial-gradient(ellipse at 25% 35%, rgba(28, 72, 108, .22), transparent 62%), radial-gradient(ellipse at 78% 72%, rgba(92, 46, 130, .14), transparent 58%), #050d1a;
+  border-radius: 5px;
 }
+
+body.classic #sector-map > svg {
+  background: #000;
+  border-radius: 0;
+}
+
+.sector-starfield circle {
+  fill: #d8eeff;
+}
+
+body.classic .sector-starfield circle {
+  fill: #38ff38;
+}
+
+.sector-node .raid-marker {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+  animation: sector-raid-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes sector-raid-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sector-node .raid-marker { animation: none; }
+}
+
+.sector-dock-pip circle {
+  fill: #071322;
+  stroke: var(--fed);
+  stroke-width: 1.2;
+}
+
+.sector-dock-pip path {
+  stroke: var(--fed);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+
+body.classic .sector-dock-pip circle { fill: #000; stroke: #38ff38; }
+body.classic .sector-dock-pip path { stroke: #38ff38; }
 
 .sector-link {
   stroke: #31536e;
@@ -2973,6 +3770,167 @@ body.classic .guide-body b {
   margin: 0;
 }
 
+#sector-side a {
+  color: var(--cyan);
+  text-underline-offset: .15em;
+}
+
+body.classic #sector-side a {
+  color: #baffba;
+}
+
+.campaign-dockyard {
+  margin: .45rem .65rem;
+  padding: .45rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(8, 20, 34, .65);
+}
+
+.campaign-dockyard > summary {
+  cursor: pointer;
+  color: var(--cyan);
+  font-size: .8rem;
+  font-weight: 600;
+}
+
+.dockyard-grouped {
+  display: grid;
+  gap: .55rem;
+  margin-top: .5rem;
+}
+
+.dockyard-ship-group {
+  display: grid;
+  gap: .35rem;
+  padding: .45rem .55rem;
+  border: 1px solid rgba(50, 96, 128, .55);
+  border-radius: 5px;
+  background: rgba(6, 15, 28, .75);
+}
+
+.dockyard-ship-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .45rem;
+  font-size: .76rem;
+}
+
+.dockyard-ship-head b { color: #e8f7ff; }
+.dockyard-ship-head i { color: #8cb2c9; font-style: normal; font-size: .7rem; }
+.dockyard-ship-stats { margin-left: auto; font-size: .69rem; color: var(--cyan); font-variant-numeric: tabular-nums; }
+
+.dockyard-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+}
+
+.dockyard-refits {
+  display: grid;
+  gap: .25rem;
+  padding-top: .25rem;
+  border-top: 1px dashed rgba(50, 96, 128, .45);
+}
+
+.dockyard-sub-label,
+.dockyard-section-title {
+  margin: 0;
+  font-size: .67rem;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: #8cb2c9;
+}
+
+.dockyard-commissions {
+  display: grid;
+  gap: .35rem;
+  padding-top: .45rem;
+  border-top: 1px solid var(--line);
+}
+
+.dockyard-commission-list {
+  display: grid;
+  gap: .3rem;
+}
+
+.dockyard-commission-btn {
+  display: grid;
+  gap: .1rem;
+  text-align: left;
+  width: 100%;
+  padding: .35rem .5rem;
+}
+
+.dockyard-specs {
+  font-size: .67rem;
+  color: #93b4c8;
+  font-weight: 400;
+}
+
+body.classic .campaign-dockyard,
+body.classic .dockyard-ship-group {
+  background: #000;
+  border-color: #145014;
+  border-radius: 0;
+}
+
+body.classic .dockyard-ship-head b,
+body.classic .dockyard-ship-head i,
+body.classic .dockyard-specs,
+body.classic .dockyard-sub-label,
+body.classic .dockyard-section-title {
+  color: inherit;
+}
+
+.debrief-table-wrap {
+  margin: .45rem 0;
+  max-width: 100%;
+}
+
+.debrief-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: .71rem;
+  line-height: 1.35;
+}
+
+.debrief-table th,
+.debrief-table td {
+  padding: .24rem .26rem;
+  border-bottom: 1px solid rgba(50, 96, 128, .45);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.debrief-table th {
+  color: var(--cyan);
+  font-size: .65rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  border-bottom-color: var(--line);
+}
+
+.debrief-table th:nth-child(1), .debrief-table td:nth-child(1) { width: 22%; }
+.debrief-table th:nth-child(2), .debrief-table td:nth-child(2) { width: 15%; }
+.debrief-table th:nth-child(3), .debrief-table td:nth-child(3) { width: 18%; }
+.debrief-table th:nth-child(4), .debrief-table td:nth-child(4) { width: 17%; }
+.debrief-table th:nth-child(5), .debrief-table td:nth-child(5) { width: 28%; }
+
+.debrief-status.survived { color: var(--fed); font-weight: 600; }
+.debrief-status.lost { color: var(--axis); font-weight: 700; }
+.debrief-status.prize { color: var(--gold); font-weight: 700; }
+.delta-neg { color: #ff9c8e; }
+.delta-pos { color: var(--fed); }
+body.classic .debrief-table th,
+body.classic .debrief-status,
+body.classic .delta-neg,
+body.classic .delta-pos { color: inherit; }
+
 .sector-banner {
   padding: .5rem .75rem;
   margin: 0;
@@ -2981,7 +3939,7 @@ body.classic .guide-body b {
 
 .sector-banner.victory { color: var(--fed); }
 .sector-banner.defeat { color: var(--axis); }
-.sector-banner.threat { color: var(--bloc); }
+.sector-banner.threat { color: var(--gold); }
 
 #sector-results {
   margin: 0;
@@ -2992,7 +3950,7 @@ body.classic .guide-body b {
 
 #sector-results .result-captured { color: var(--fed); }
 #sector-results .result-lost { color: var(--axis); }
-#sector-results .result-retreated, #sector-results .result-abandoned { color: var(--bloc); }
+#sector-results .result-retreated, #sector-results .result-abandoned { color: var(--gold); }
 
 .sector-log-panel .log-scroll {
   max-height: 220px;
@@ -3005,12 +3963,12 @@ body.classic .guide-body b {
     grid-template-areas: "map" "side" "log";
   }
 }
-.playback-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .5rem 1rem; }
-.playback-controls select { width: auto; min-width: 9rem; }
-#terminal-playback { font-size: .77rem; margin: .25rem 1rem .75rem; padding: .6rem; border: 1px solid var(--line); border-radius: .4rem; }
-#terminal-current ol, #terminal-members-list { padding-left: 1.25rem; }
-#terminal-members-list { max-height: 16rem; overflow: auto; }
-#terminal-members-list .terminal-event { margin-bottom: .5rem; }
+.playback-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; padding: .28rem .6rem; font-size: .74rem; }
+.playback-controls select { width: auto; min-width: 7.5rem; padding: .18rem .35rem; font-size: .72rem; }
+#terminal-playback { font-size: .72rem; margin: .18rem .5rem .2rem; padding: .3rem .45rem; border: 1px solid var(--line); border-radius: .4rem; max-height: 28vh; overflow-y: auto; flex: 0 0 auto; }
+#terminal-current ol, #terminal-members-list { padding-left: 1rem; margin: .15rem 0; }
+#terminal-members-list { max-height: 6.5rem; overflow: auto; }
+#terminal-members-list .terminal-event { margin-bottom: .35rem; }
 #terminal-members-list .terminal-event > span, #terminal-current .terminal-event > span { display: block; }
 #terminal-members summary { cursor: pointer; }
 .fx-historical-position { fill: none; stroke: var(--cyan); stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
@@ -3081,7 +4039,7 @@ body.classic .operation-warning, body.classic .operation-result-reason, body.cla
 .contact-glyph, .ship.has-sprite:not(.compact-contact) .heading-glyph { display: none; }
 .ship.compact-contact, .wreck.compact-contact {
   box-sizing: border-box; width: 26px; height: 26px; padding: 0;
-  background: #0a1220; border: 2px solid currentColor; border-radius: 4px;
+  background: #0a1220; background-image: none; border: 2px solid currentColor; border-radius: 4px;
   box-shadow: none; filter: none; font-size: 13px; line-height: 22px;
 }
 .ship.compact-contact .sprite, .wreck.compact-contact .wreck-sprite { display: none; }
@@ -3121,7 +4079,21 @@ body.classic .operation-warning, body.classic .operation-result-reason, body.cla
 
 /* Mission context stays outside the tactical grid so expanded order details do
    not squeeze the map or replace the player's open report/journal. */
-.command-priorities { padding: .4rem .75rem; }
+.command-priorities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .15rem .75rem;
+  padding: .18rem .65rem;
+  margin-top: .18rem;
+  margin-bottom: .18rem;
+  font-size: .75rem;
+}
+.command-priorities > .priority-head { flex: 1 1 auto; }
+.command-priorities > .priority-notices { flex: 1 0 100%; }
+.command-priorities > details { margin-top: 0; }
+.command-priorities > details[open] { flex: 1 0 100%; margin-top: .25rem; }
 .priority-head { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
 .priority-objective { margin: 0; line-height: 1.4; }
 .priority-objective strong { color: var(--cyan); margin-right: .5rem; }

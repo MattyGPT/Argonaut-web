@@ -19,12 +19,20 @@
       <div class="top-actions">
         <span id="mode-readout" class="mode-badge"></span>
         <span id="seed-readout">SEED —</span>
-        <button id="user-guide" class="secondary">User guide</button>
-        <button id="theme-toggle" class="secondary">Classic view</button>
-        <button id="art-toggle" class="secondary">Ship art: sprites</button>
-        <button id="audio-toggle" class="secondary" aria-haspopup="dialog" title="Audio volumes, and what the sound is currently reporting">Audio</button>
         <button id="new-game" class="secondary">New game</button>
-        <button id="operation-start" class="secondary" title="Launch the isolated Reimagined, turn-based rescue prototype">Rescue prototype (turn-based)</button>
+        <button id="theme-toggle" class="secondary">Classic view</button>
+        <details id="display-menu" class="display-popover">
+          <summary class="display-trigger">Display</summary>
+          <div class="display-popover-body" role="group" aria-label="Display settings">
+            <button id="art-toggle" type="button" class="secondary">Ship art: sprites</button>
+            <label class="display-check"><input type="checkbox" id="display-scanlines" checked> CRT scanlines</label>
+            <label class="display-select">Terminal playback
+              <select id="display-playback-mode"><option value="compact">Compact</option><option value="full">Full sequence</option></select>
+            </label>
+          </div>
+        </details>
+        <button id="audio-toggle" class="secondary" aria-haspopup="dialog" title="Audio volumes, and what the sound is currently reporting">Audio</button>
+        <button id="user-guide" class="secondary">User guide</button>
       </div>
     </header>
     <div id="campaign-bar" class="campaign-bar" hidden>
@@ -37,7 +45,14 @@
       <h2>Watching a replay</h2>
       <p id="replay-panel-note" class="dialog-note"></p>
       <p id="replay-progress" class="chronicle-note"></p>
+      <div class="replay-timeline">
+        <div class="replay-scrubber-wrap">
+          <input id="replay-scrubber" type="range" min="1" max="1" value="1" step="1" aria-label="Replay stardate timeline">
+          <div id="replay-ticks" class="replay-ticks" aria-hidden="true"></div>
+        </div>
+      </div>
       <div class="dialog-actions">
+        <button id="replay-back" type="button" class="secondary" disabled>Step back</button>
         <button id="replay-step" type="button" class="secondary">Step one stardate</button>
         <button id="replay-play" type="button" class="secondary" aria-pressed="false">Play</button>
         <button id="replay-restart" type="button" class="secondary">Restart</button>
@@ -53,6 +68,14 @@
     </section>
     <section id="operation-panel" class="learning-panel" aria-label="Rescue operation" tabindex="-1" hidden></section>
     <section id="practice-panel" class="learning-panel" aria-label="Guided practice" tabindex="-1" hidden></section>
+    <section id="onboarding-banner" class="learning-panel onboarding-banner" aria-label="Getting started" hidden>
+      <p class="onboarding-copy"><strong>New to Argonaut?</strong> Try First-Order Hints or a Practice Drill — your current war stays saved.</p>
+      <div class="onboarding-actions">
+        <button type="button" class="secondary tiny" data-onboarding="hints">First-Order Hints</button>
+        <button type="button" class="secondary tiny" data-onboarding="practice">Practice Drills</button>
+        <button type="button" class="secondary tiny" data-onboarding="dismiss" aria-label="Dismiss getting started banner">Dismiss</button>
+      </div>
+    </section>
     <section id="walkthrough-panel" class="learning-panel" aria-label="First-order hints" tabindex="-1" hidden></section>
     <section id="command-priorities" class="learning-panel command-priorities" aria-label="Command priorities" hidden></section>
     <main id="game-root">
@@ -92,6 +115,8 @@
         <div id="map" role="group" aria-label="Space map">
           <div id="map-field"></div>
           <div id="map-coords" class="map-coords" aria-hidden="true" hidden></div>
+          <div id="rt-paused-badge" class="rt-paused-badge" aria-hidden="true" hidden>PAUSED</div>
+          <div id="terrain-tooltip" class="terrain-tooltip" role="tooltip" hidden></div>
           <div id="ship-menu" aria-label="Ship commands"></div>
           <div id="sensor-card" aria-hidden="true"></div>
           <div id="camera-controls" class="camera-controls" hidden>
@@ -101,6 +126,12 @@
           </div>
           <div id="minimap" class="minimap" role="group" aria-label="War zone minimap" hidden></div>
           <div id="distance-scale" class="distance-scale" aria-label="Map distance scale" hidden></div>
+          <div id="focus-pill" class="focus-pill" role="toolbar" aria-label="Focus mode controls" hidden>
+            <button type="button" class="secondary tiny" data-focus-pill="exit" title="Exit focus mode (Z)">Exit focus <kbd>Z</kbd></button>
+            <button type="button" class="secondary tiny" data-focus-pill="pause" hidden>Pause</button>
+            <button type="button" class="secondary tiny" data-focus-pill="speed" hidden>1×</button>
+            <button type="button" class="secondary tiny" data-focus-pill="legend" title="Show or hide Map legend (?)">Legend <kbd>?</kbd></button>
+          </div>
         </div>
         <div class="map-legend" id="map-legend" hidden>
           <span class="Federation">Federation</span>
@@ -112,7 +143,7 @@
       </section>
       <aside id="console" class="panel" aria-label="Command console"></aside>
       <section id="report" class="panel report" tabindex="0" aria-label="Mission and command reports"></section>
-      <section id="battle-journal" class="panel log-panel" aria-label="Battle journal">
+      <section id="battle-journal" class="panel log-panel" aria-label="Battle journal" data-active-tab="your-ship">
         <div class="panel-title">
           <span>Battle journal</span>
           <span class="panel-meta">
@@ -122,45 +153,64 @@
             <button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="journal" title="Hide Battle journal ([)">Hide</button>
           </span>
         </div>
-        <div class="playback-controls">
-          <label for="playback-mode">Terminal playback</label>
+        <div class="playback-controls" id="playback-controls" hidden>
+          <label for="playback-mode">Playback</label>
           <select id="playback-mode"><option value="compact">Compact</option><option value="full">Full sequence</option></select>
           <button id="finish-playback" class="secondary tiny" type="button" disabled>Finish presentation</button>
         </div>
         <p id="journal-history-status" class="journal-note" hidden>Historical replay · journal records remain frozen</p>
-        <section id="command-history" aria-labelledby="command-history-title" hidden>
-          <h2 id="command-history-title">Your ship</h2>
-          <ol id="command-log" tabindex="0" aria-label="Your last 12 commands, newest first"></ol>
-          <ol id="your-ship-effects" tabindex="0" aria-label="Effects received by your ship, newest first" hidden></ol>
-        </section>
         <section id="terminal-playback" aria-label="Latest resolution terminal events" hidden>
           <div id="terminal-current"></div>
           <details id="terminal-members"><summary>All terminal events from this resolution</summary><ol id="terminal-members-list" tabindex="0" aria-label="All terminal events from the latest resolution, in order"></ol></details>
         </section>
-        <section id="battle-developments" aria-labelledby="battle-developments-title" hidden>
-          <h2 id="battle-developments-title">Battle developments</h2>
-          <ol id="battle-developments-log" tabindex="0" aria-label="Battle developments, newest first"></ol>
-        </section>
+        <div class="journal-tabs" role="tablist" aria-label="Battle journal views">
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="your-ship" aria-selected="true">Your Ship</button>
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="developments" aria-selected="false">Developments <span id="journal-dev-count" class="tab-badge"></span></button>
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="fleet" aria-selected="false">Fleet <span id="fleet-unread" class="tab-badge"></span></button>
+          <button type="button" role="tab" class="secondary tiny" data-journal-tab="all" aria-selected="false">All</button>
+        </div>
         <button id="journal-latest" class="secondary tiny" hidden>Return to latest</button>
-        <details id="fleet-traffic">
-          <summary>Fleet traffic <span id="fleet-unread"></span></summary>
-          <ol id="fleet-journal-log" tabindex="0" aria-label="Fleet traffic, newest first" hidden></ol>
-          <h3 id="legacy-reports-title">Legacy reports</h3>
-          <div class="log-scroll">
-            <ol id="log" tabindex="0" aria-label="Available battle reports, newest first"></ol>
+        <div class="journal-viewport" id="journal-viewport">
+          <div class="journal-pane" data-journal-pane="your-ship">
+            <section id="command-history" aria-labelledby="command-history-title" hidden>
+              <h2 id="command-history-title">Your ship</h2>
+              <ol id="command-log" tabindex="0" aria-label="Your last 12 commands, newest first"></ol>
+              <ol id="your-ship-effects" tabindex="0" aria-label="Effects received by your ship, newest first" hidden></ol>
+            </section>
           </div>
-        </details>
-        <details id="journal-expanded">
-          <summary>Full available journal</summary>
-          <div class="journal-filters" role="group" aria-label="Filter journal">
-            <button class="secondary tiny" data-journal-filter="all" aria-pressed="true">All</button>
-            <button class="secondary tiny" data-journal-filter="your-ship" aria-pressed="false">Your ship</button>
-            <button class="secondary tiny" data-journal-filter="battle-developments" aria-pressed="false">Developments</button>
-            <button class="secondary tiny" data-journal-filter="fleet-traffic" aria-pressed="false">Fleet</button>
+          <div class="journal-pane" data-journal-pane="developments" hidden>
+            <section id="battle-developments" aria-labelledby="battle-developments-title" hidden>
+              <h2 id="battle-developments-title">Battle developments</h2>
+              <ol id="battle-developments-log" tabindex="0" aria-label="Battle developments, newest first"></ol>
+            </section>
+            <p id="journal-dev-empty" class="journal-note" hidden>No major battle developments recorded yet.</p>
           </div>
-          <p id="journal-retention" class="journal-note"></p>
-          <ol id="journal-log" tabindex="0" aria-label="Full available journal, newest first"></ol>
-        </details>
+          <div class="journal-pane" data-journal-pane="fleet" hidden>
+            <details id="fleet-traffic" open>
+              <summary>Fleet traffic</summary>
+              <ol id="fleet-journal-log" tabindex="0" aria-label="Fleet traffic, newest first" hidden></ol>
+              <details id="legacy-reports-wrap" class="legacy-reports-wrap">
+                <summary id="legacy-reports-title">Legacy reports</summary>
+                <div class="log-scroll">
+                  <ol id="log" tabindex="0" aria-label="Available battle reports, newest first"></ol>
+                </div>
+              </details>
+            </details>
+          </div>
+          <div class="journal-pane" data-journal-pane="all" hidden>
+            <details id="journal-expanded" open>
+              <summary>Full available journal</summary>
+              <div class="journal-filters" role="group" aria-label="Filter journal">
+                <button class="secondary tiny" data-journal-filter="all" aria-pressed="true">All</button>
+                <button class="secondary tiny" data-journal-filter="your-ship" aria-pressed="false">Your ship</button>
+                <button class="secondary tiny" data-journal-filter="battle-developments" aria-pressed="false">Developments</button>
+                <button class="secondary tiny" data-journal-filter="fleet-traffic" aria-pressed="false">Fleet</button>
+              </div>
+              <p id="journal-retention" class="journal-note"></p>
+              <ol id="journal-log" tabindex="0" aria-label="Full available journal, newest first"></ol>
+            </details>
+          </div>
+        </div>
       </section>
     </main>
     <main id="sector-root" hidden aria-label="Sector campaign">
@@ -197,6 +247,7 @@
           <select id="target-select" aria-describedby="target-explanation"></select>
         </label>
         <p id="target-explanation" class="dialog-note target-explanation" role="status" aria-live="polite"></p>
+        <div id="target-shot-factors" class="shot-factors" hidden></div>
         <label id="amount-label" hidden>
           Crew
           <input id="crew-amount" type="number" min="1" value="10">
@@ -311,11 +362,13 @@
           <div class="dialog-actions">
             <button id="replay-verify" type="button" class="secondary">Verify this war reproduces exactly</button>
             <button id="replay-share-make" type="button" class="secondary">Make a share link for this war</button>
+            <button id="replay-share-copy" type="button" class="secondary" hidden>Copy link</button>
           </div>
           <textarea id="replay-link" readonly rows="3" aria-label="The share link for this war's replay" hidden></textarea>
           <p id="replay-share-note" class="dialog-note" hidden></p>
         </details>
         <div class="dialog-actions">
+          <button id="chronicle-copy" type="button" class="secondary">Copy text</button>
           <button id="chronicle-download" type="button" class="secondary">Download .txt</button>
           <button value="close">Close</button>
         </div>
@@ -353,6 +406,28 @@
       <form method="dialog" id="new-game-form">
         <h2 id="new-game-title">Begin a new war</h2>
         <div class="new-game-content">
+          <div class="mode-cards" role="group" aria-label="Game modes">
+            <button type="button" class="mode-card" data-mode-card="classic" aria-pressed="true">
+              <strong>Classic War</strong>
+              <span>100×100 turn-based · calibrated original rules</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="reimagined-skirmish" aria-pressed="false">
+              <strong>Reimagined Skirmish</strong>
+              <span>200×200 turn-based · fleet orders, terrain &amp; loadout</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="reimagined-realtime" aria-pressed="false">
+              <strong>Reimagined Real-Time</strong>
+              <span>Pausable continuous flight · ballistic torpedoes</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="sector-campaign" aria-pressed="false">
+              <strong>Sector Campaign</strong>
+              <span>Persistent fleet across a star map &amp; dockyard</span>
+            </button>
+            <button type="button" class="mode-card" data-mode-card="operations-practice" aria-pressed="false">
+              <strong>Operations &amp; Practice</strong>
+              <span>Guided drills &amp; turn-based rescue prototype</span>
+            </button>
+          </div>
           <div class="new-game-basics">
             <label>
               Seed
@@ -381,7 +456,7 @@
             <p class="dialog-note" id="ruleset-note">Classic preserves the calibrated original game. Reimagined adds fleet orders, scenarios, and a wider battlefield with new combat systems.</p>
             <p class="dialog-note"><a href="#guide-start">Ruleset and option help</a> · <a href="#guide-precision">Precision fire help</a></p>
             <p class="dialog-note">The same seed and options reproduce the opening position; your orders determine what follows. Starting a new war or campaign replaces the other save.</p>
-            <details class="practice-entry"><summary>Practice Reimagined tactics</summary><p class="dialog-note">Small exercises use the real rules and preserve your current war or campaign. Real-time practice begins paused.</p><div id="practice-chooser"></div></details>
+            <details class="practice-entry"><summary>Practice Reimagined tactics</summary><p class="dialog-note">Small exercises use the real rules and preserve your current war or campaign. Real-time practice begins paused.</p><div id="practice-chooser"></div><button id="operation-start" type="button" class="secondary" title="Launch the isolated Reimagined, turn-based rescue prototype">Rescue prototype (turn-based)</button></details>
           </div>
           <fieldset id="reimagined-options" class="ruleset-options" hidden disabled>
             <legend>Reimagined options</legend>
@@ -437,6 +512,15 @@
             <button value="close" class="secondary">Close</button>
           </form>
         </header>
+        <div class="guide-tools" role="search" aria-label="Filter user guide">
+          <input id="guide-search" type="search" placeholder="Search guide (shields, tow, nebula, hotkeys)…" aria-label="Search user guide">
+          <div class="guide-scope-filter" role="group" aria-label="Filter guide by ruleset">
+            <button type="button" class="secondary tiny" data-guide-scope-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="secondary tiny" data-guide-scope-filter="classic" aria-pressed="false">Classic</button>
+            <button type="button" class="secondary tiny" data-guide-scope-filter="reimagined" aria-pressed="false">Reimagined</button>
+          </div>
+          <span id="guide-search-status" class="guide-search-status"></span>
+        </div>
         <nav class="guide-nav" aria-label="Guide sections">
           <a href="#guide-first-orders">First orders</a>
           <a href="#guide-start">Modes and options</a>
@@ -518,7 +602,7 @@
               <li><b>War zone</b> (<kbd>Backspace</kbd>) is the original full-map report: it lists all non-destroyed hulls and their coordinates, including contacts outside your tactical mapper. It is a separate report, not a sensor upgrade.</li>
             </ul>
             <h4>Navigate the wider Reimagined field</h4>
-            <p>Wheel zooms toward the cursor; arrow keys pan. Drag the minimap to recenter the viewport. The camera follows your command ship until you pan or zoom; <b>⌖</b> restores following. The on-screen <b>+</b> and <b>−</b> buttons zoom. The keyboard <kbd>-</kbd> key opens <b>Hyperspace</b>, so use the displayed zoom buttons for zooming.</p>
+            <p>Wheel zooms toward the cursor; arrow keys or right-drag, middle-drag, and <kbd>Space</kbd>-drag pan directly on the map. Drag the minimap to recenter the viewport. The camera follows your command ship until you pan or zoom; <b>⌖</b> or <kbd>H</kbd> restores following. Press <kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd> to cycle visible contacts and <kbd>E</kbd> to jump to the nearest visible threat. The on-screen <b>+</b> and <b>−</b> buttons zoom. The keyboard <kbd>-</kbd> key opens <b>Hyperspace</b>, so use the displayed zoom buttons for zooming.</p>
             <details class="guide-examples"><summary>Examples: glyph view and a target menu</summary>
             <div class="guide-cols">
               <figure class="guide-figure">
@@ -590,6 +674,7 @@
               </table>
             </div>
             <p><kbd>Tab</kbd> passes only when focus is away from interactive controls; on a button, link, or form it navigates normally. Use <kbd>P</kbd> for a deliberate pass. Hyperspace, self-destruct, and resign require confirmation. <b>Cancel</b> closes a prompt without accepting an action.</p>
+            <p><b>Panel and view hotkeys (free, never spend a turn):</b> <kbd>[</kbd> toggles Battle journal, <kbd>]</kbd> toggles Command console, <kbd>M</kbd> toggles Mission report, <kbd>O</kbd> toggles the Reimagined Objective bar, <kbd>Z</kbd> toggles Focus mode, and <kbd>?</kbd> or <kbd>K</kbd> toggles the Map legend. <kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd> cycles visible contacts, <kbd>E</kbd> focuses the nearest visible hostile, and <kbd>H</kbd> recenters on your flagship.</p>
             <p>The <b>Battle journal</b> keeps your last twelve command cards in <b>Your ship</b>, independently of fleet traffic. Expand a card for its confirmed consequences; traveling ordnance stays pending until its later result arrives. <b>Battle developments</b> highlights observable milestones. Expand <b>Fleet traffic</b> for other available reports or <b>Full available journal</b> to filter retained events. While reading older entries, new arrivals are counted; <b>Return to latest</b> brings you back. The journal is saved with the battle and reports when older detail has been discarded. Information reports appear in the mission panel.</p>
             <figure class="guide-figure">
               <img src="assets/guide/report.png" width="776" height="190" alt="Roll call lists hull names with coordinates, distance, status, shields, and crew." loading="lazy">
@@ -622,7 +707,7 @@
               <figcaption>Read the confirmed consequence in your own command card: this hit removed four shields from the target’s fore arc. Fleet activity cannot evict your last twelve command cards. <a href="assets/guide/combat.png" target="_blank" rel="noopener">Full-size image (new tab)</a></figcaption>
             </figure>
           </section>
-          <section id="guide-fleet" tabindex="-1">
+          <section id="guide-fleet" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Reimagined fleet command</h3>
             <p id="guide-extended" tabindex="-1">The former fleet-command reference is now part of <a href="#guide-fleet">Reimagined fleet command</a>. Choose Reimagined in New game to use these systems.</p>
             <h4>Give a standing order</h4>
@@ -649,7 +734,7 @@
             </figure>
             </details>
           </section>
-          <section id="guide-reimagined" tabindex="-1">
+          <section id="guide-reimagined" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Reimagined tactics</h3>
             <h4>Allocate reactor power</h4>
             <p>Expand <b>Reactor power</b> in the console. The spent / budget readout limits your allocation across <b>shields, weapons, engines, sensors, and tractor</b>; use each sink's minus and plus pips. Setting power is free and saved. Lower another allocation if the reactor cannot spare the power. Reactor damage reduces the budget; docking and Reactor upgrade can restore or increase it.</p>
@@ -694,7 +779,7 @@
             </figure>
             </details>
           </section>
-          <section id="guide-realtime" tabindex="-1">
+          <section id="guide-realtime" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Real-time play — Reimagined</h3>
             <h4>Pause, plan, and resume</h4>
             <p>Use <b>Pause / Resume</b> above the map, or <kbd>Space</kbd> while focus is away from controls. Commands remain available while paused, subject to readiness. Use the speed buttons or <kbd>,</kbd> / <kbd>.</kbd> to change pacing; speed changes how quickly simulation time passes, not weapon damage.</p>
@@ -718,7 +803,7 @@
             </figure>
             </details>
           </section>
-          <section id="guide-campaign" tabindex="-1">
+          <section id="guide-campaign" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Sector campaign — Reimagined</h3>
             <h4>Travel and enter a battle</h4>
             <p>Choose <b>Sector campaign</b> in New game. On the sector screen, click a system to inspect it and follow connected bright routes using <b>Travel</b>. At an enemy system choose <b>Engage</b> to command the turn-based battle yourself or <b>Auto-resolve</b> to let your captains fight it. Auto-resolve applies real losses and gains to your campaign fleet. Travel can be blocked by an engagement or defensive raid awaiting resolution.</p>
@@ -751,7 +836,7 @@
             </figure>
             </details>
           </section>
-          <section id="guide-practice" tabindex="-1">
+          <section id="guide-practice" data-guide-section-scope="reimagined" tabindex="-1">
             <h3>Practice Reimagined tactics</h3>
             <p>Choose an exercise here or under <b>New game → Practice Reimagined tactics</b>. Each small, staged situation uses ordinary Reimagined commands. Read its objective and disclosed setup, inspect the named ship, then act. Hints follow confirmed progress and can be dismissed.</p>
             <div id="guide-practice-chooser"></div>
