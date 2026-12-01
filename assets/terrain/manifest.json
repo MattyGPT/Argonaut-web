@@ -3,8 +3,8 @@
   "status": "native runtime exports; human material acceptance pending",
   "method": "Built-in image_gen, transparent_background true, 2026-10-10",
   "export": "node scripts/export-terrain.mjs; Jimp 1.6.1 PNG encoding, premultiplied-alpha area downsample; no crop, recoloring or threshold",
-  "totalBytes": 190678,
-  "decodedRgbaBytes": 606208,
+  "totalBytes": 212137,
+  "decodedRgbaBytes": 671744,
   "targetBytes": 2097152,
   "targetDecodedRgbaBytes": 16777216,
   "assets": [
@@ -83,6 +83,25 @@
         "sha256": "4ae4a5c2b2c923a43e6c985fa2f58814e322565bac9fd1fdf1b492806d48e284"
       },
       "sha256": "1e040115b38e7cda728e548ee9dcb70156ac1fa757783e2aac5600445e1aed62"
+    },
+    {
+      "file": "relay-v2.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 21459,
+      "decodedRgbaBytes": 65536,
+      "transparentPixels": 9987,
+      "partialAlphaPixels": 1391,
+      "footprint": "128x128 2x HiDPI comms-array graphic mounted inside the existing radius-10 capturable relay objective ring; alliance glow ring remains authoritative",
+      "prompt": "Use case: stylized-concept. Asset type: one isolated 100 percent top-down orthographic deep-space relay communications array for Argonaut Reimagined, a tactical space game, intended for a 128x128 2x HiDPI runtime texture. Symmetrical armored steel octagonal central hub with glowing cool cyan transceiver core and four diagonal open-truss lattice antenna booms terminating in directional dish arrays and restrained cyan navigation lights. Clean panel shading, crisp dark outlines, transparent open lattice cutouts and clear transparent margin on all sides. No stars, ships, text, UI, capture rings, or opaque background plane.",
+      "source": {
+        "file": "source/relay-v1.png",
+        "width": 1024,
+        "height": 1024,
+        "bytes": 882522,
+        "sha256": "3fc4ba273f2d7a0828fcc679bbd7d5cdb54d1c51b10a456f12e11b0d6422a032"
+      },
+      "sha256": "16026cf94e1bf464daef45a0300086549edcb14528cd6cc4828bb45d376b50c0"
     }
   ]
 }
