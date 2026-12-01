@@ -2,7 +2,7 @@ import { paintContactDensity } from './ui/contacts.js';
 import { applyPlayerAction, defaultTargetFor, eligibleTargets, maneuverTo, orderTargets, REALTIME_COOLDOWN, sensorSweep } from './game/actions.js';
 import { SPECTATOR_TICK_MS, GRID_SIZE, LOADOUT, REALTIME, RULES_REVISION, TARGETED_ORDERS, WEAPONS } from './game/constants.js';
 import { createActionLog, recordAction, recordSweep, restoreActionLog } from './game/action-log.js';
-import { advanceReplay, createReplayArtifact, decodeReplay, encodeReplay, openReplay, replayCompatibility, replayDivergence, replayDone, replayLoadoutIsDefault, replayOptionsFromGame, replayProgress, replayWar, seekReplay } from './game/replay.js';
+import { advanceReplay, createReplayArtifact, decodeReplay, encodeReplay, openReplay, replayCompatibility, replayDivergence, replayDone, replayLoadoutFaithful, replayOptionsFromGame, replayProgress, replayWar, seekReplay } from './game/replay.js';
 import { chronicleText, composeChronicle, createChronicle, recordChronicle, restoreChronicle } from './ui/chronicle.js';
 import { alertLevel, appendLog, createGame, defaultLoadout, distance, ensureScars, facingOf, fleetCost, fleetHulls, getShip, isImmovable, isSpectator, isTractorHeld, maintainedTowPair, nebulaHides, normalizeFleetSpec, sensorRange, systemUnits, templateSystems } from './game/state.js';
 import { abandonEngagement, autoResolveNode, buyDockyard, createCampaign, nodeById, resolveNodeBattle, startNodeBattle, travelTo } from './game/campaign.js';
@@ -28,7 +28,7 @@ import { commandReadiness, fanOutOffsets, markerFanOptions, primeMoveMemory, ren
 import { terrainMaterial } from './ui/terrain-art.js';
 import { schematicKnown } from './ui/schematic.js';
 import { playComms, playEffect, playEvent, playImpact, playRegen, setAudioSettings, stopAmbience, updateAmbience } from './ui/sound.js';
-import { AUDIO_BUSES, audioStateText, commsModel, engineHumModel, impactVoiceModel, parseAudioSettings, regenCueModel, stormStaticModel } from './ui/audio-model.js';
+import { AUDIO_BUSES, audioStateText, commsModel, dockyardCueModel, engineHumModel, impactVoiceModel, parseAudioSettings, regenCueModel, stormStaticModel } from './ui/audio-model.js';
 import { playEffects, replayEffects } from './ui/fx.js';
 import { restoreCommandHistory } from './ui/command-history.js';
 import { appendRecords, createJournal, restoreJournal } from './ui/battle-journal.js';
@@ -436,12 +436,20 @@ const updateShipAudio = () => {
 const voiceRecords = (records) => {
   if (!game?.sound || !records?.length) return;
   const ownShipId = game.playerShipId;
+  const win = currentWindow();
   let traffic = false;
   for (const record of records) {
-    const impact = impactVoiceModel(record, ownShipId);
-    if (impact) { playImpact(true, impact); continue; }
+    const point = Number.isFinite(record.target?.x) ? record.target : getShip(game, record.targetId);
+    const impact = impactVoiceModel(record, ownShipId, { point, win });
+    if (impact) { playImpact(true, impact, { point, win }); continue; }
     const regen = regenCueModel(record, ownShipId);
     if (regen) { playRegen(true, regen); continue; }
+    const dockyard = dockyardCueModel(record, ownShipId);
+    if (dockyard) {
+      const dockPoint = Number.isFinite(record.actor?.x) ? record.actor : getShip(game, ownShipId);
+      playEvent('dockyard', true, { point: dockPoint, win });
+      continue;
+    }
     // Anything the player neither did nor received is fleet traffic, and arrives
     // over a radio whose condition is the same number that shortened its prose.
     if (record.kind === 'damage' && record.actorId !== ownShipId && record.targetId !== ownShipId) traffic = true;
@@ -691,7 +699,8 @@ const shake = () => {
 const showEvents = (events) => {
   const ordinary = ordinaryBattleEvents(events);
   if (!ordinary.length) return;
-  playEffects(ordinary, document.querySelector('#map'), game.playerShipId, currentWindow());
+  const win = currentWindow();
+  playEffects(ordinary, document.querySelector('#map'), game.playerShipId, win);
   if (ordinary.some((e) => e.toId === game.playerShipId && e.hit)) shake();
   if (game.sound) {
     ordinary
@@ -700,7 +709,12 @@ const showEvents = (events) => {
       // gutted, or let the volley through to the internals — see voiceRecords.
       // Sounding both would double every hit you take.
       .filter((e) => e.fromId === game.playerShipId || (e.toId === game.playerShipId && !e.hit))
-      .forEach((e, i) => setTimeout(() => playEvent(e.hit ? e.kind : 'miss', true), i * 160));
+      .forEach((e, i) => {
+        const point = Number.isFinite(e.x2) ? { x: e.x2, y: e.y2 }
+          : Number.isFinite(e.x1) ? { x: e.x1, y: e.y1 }
+            : getShip(game, e.toId ?? e.fromId);
+        setTimeout(() => playEvent(e.hit ? e.kind : 'miss', true, { point, win }), i * 160);
+      });
   }
 };
 
@@ -723,7 +737,17 @@ const freezePresentation = (events) => {
 const showTerminalGroup = (group) => {
   view = { ...view, terminalGroup: group, terminalEvent: group?.members[0] ?? null, battlePaused: Boolean(group) || replayingRound };
   refresh();
-  if (group) playEffects(group.members.filter((event) => ['destruction', 'surrender'].includes(event.kind) && Number.isFinite(event.x)).map((event) => ({ ...event, presentationDuration: group.duration })), document.querySelector('#map'), game.playerShipId, currentWindow());
+  if (group) {
+    const win = currentWindow();
+    playEffects(group.members.filter((event) => ['destruction', 'surrender'].includes(event.kind) && Number.isFinite(event.x)).map((event) => ({ ...event, presentationDuration: group.duration })), document.querySelector('#map'), game.playerShipId, win);
+    if (game?.sound) {
+      const cue = group.members.find((event) => event.kind === 'destruction') ?? group.members.find((event) => event.kind === 'surrender');
+      if (cue) {
+        const point = Number.isFinite(cue.x) ? { x: cue.x, y: cue.y } : getShip(game, cue.shipId);
+        playEvent(cue.kind, true, { point, win });
+      }
+    }
+  }
 };
 
 const presentTerminalEvents = async (events, { round = false } = {}) => {
@@ -1024,9 +1048,33 @@ const renderFrame = () => {
     updateSensorCard(game, view, { place: false });
     refreshTargetPrompt();
     // The readout rides the sim clock between boundaries, so pause and speed are
-    // visible on the header without a full re-render.
+    // visible on the header without a full re-render; keep Hold Xanadu objective
+    // and mission report stardates aligned in place on the same 1-decimal clock.
+    const stardateText = (simTimeOf(game) + 1).toFixed(1);
     const readout = document.querySelector('#turn-readout');
-    if (readout) readout.textContent = `Stardate ${(simTimeOf(game) + 1).toFixed(1)}`;
+    if (readout) readout.textContent = `Stardate ${stardateText}`;
+    if (game.reimagined && !game.outcome && !operationSession && !practiceSession && scenarioFor(game).id === 'defend-xanadu') {
+      const scenario = scenarioFor(game);
+      const objectiveEl = document.querySelector('#command-priorities .priority-objective');
+      if (objectiveEl) {
+        const suffix = ` Keep Xanadu standing through stardate ${scenario.stardates}. Current stardate ${stardateText}.`;
+        const textNode = objectiveEl.lastChild;
+        if (textNode?.nodeType === 3) {
+          if (textNode.nodeValue !== suffix) textNode.nodeValue = suffix;
+        } else {
+          const full = `Objective${suffix}`;
+          if (objectiveEl.textContent !== full) objectiveEl.innerHTML = `<strong>Objective</strong>${suffix}`;
+        }
+      }
+      if (!view.report) {
+        const reportItems = document.querySelectorAll('#report li');
+        const progressLine = reportItems[reportItems.length - 1];
+        const nextLine = `Hold until stardate ${scenario.stardates}.  Now stardate ${stardateText}.`;
+        if (progressLine && progressLine.textContent.startsWith(`Hold until stardate ${scenario.stardates}.`) && progressLine.textContent !== nextLine) {
+          progressLine.textContent = nextLine;
+        }
+      }
+    }
   }
 };
 
@@ -1253,6 +1301,7 @@ const readHull = (shipId) => {
     // A sweep can name a captain, crown an ace, and identify the vendetta hunter,
     // so the field is redrawn rather than patched.
     game = swept;
+    if (game.sound) playEvent('sensor', true, { point: getShip(game, shipId), win: currentWindow() });
     refresh();
     return;
   }
@@ -1374,6 +1423,7 @@ const dispatch = async (action) => {
       } else {
         view = { ...view, entries: [`${actor0?.name ?? 'Your ship'} cannot maneuver — no working engines.`] };
       }
+      playEvent('denied', game.sound);
       refresh();
       return;
     }
@@ -1583,7 +1633,31 @@ const dispatch = async (action) => {
     ...(['orders', 'refit', 'stance', 'facing', 'arcFocus'].includes(action.type) ? {} : { contextShipId: null }),
   };
   if (outcome.report || game.outcome) showPanel('report');
-  if (acted && !['phasers', 'photons', 'ion', 'spread'].includes(action.type)) playEffect('command', game.sound);
+  if (game.sound) {
+    const win = currentWindow();
+    if (!acted && !outcome.report) {
+      playEvent('denied', true);
+    } else if (acted && !['phasers', 'photons', 'ion', 'spread'].includes(action.type)) {
+      const cueByAction = {
+        tractor: 'tractor',
+        'tow-start': 'tractor',
+        launch: 'drone',
+        facing: 'helm',
+        stance: 'stance',
+        power: 'reactor',
+        scan: 'sensor',
+      };
+      const cue = cueByAction[action.type];
+      if (cue) {
+        const subject = getShip(game, action.targetId ?? action.shipId ?? game.playerShipId);
+        playEvent(cue, true, { point: subject, win });
+      } else {
+        playEffect('command', true);
+      }
+    } else if (!acted && outcome.report) {
+      playEvent(action.type === 'scan' ? 'sensor' : 'command', true);
+    }
+  }
   // A command can reposition a hull outright (hyperspace) and the refresh that
   // follows draws true state — drop the interpolation baseline so the frame
   // loop never drags glyphs back toward a pre-command snapshot.
@@ -2421,7 +2495,7 @@ document.querySelector('#replay-verify').addEventListener('click', async () => {
     entries: actionLog.entries,
     battleId: game.battleRecordState?.battleId ?? null,
     dropped: actionLog.dropped,
-    loadoutFaithful: replayLoadoutIsDefault(game),
+    loadoutFaithful: replayLoadoutFaithful(game),
   });
   const result = replayWar({ seed: artifact.seed, options: artifact.options, entries: artifact.entries, battleId: artifact.battleId });
   const divergence = replayDivergence(game, result.game);
@@ -2448,7 +2522,7 @@ const drawReplay = () => {
     terminalEvent: null, terminalGroup: null,
     terrainArt, terrainBoundaries, contactMode,
     report: { title: 'Replay', lines: [replaySession.note] },
-    playbackMode: false, playbackActive: false, playbackLocked: true,
+    playbackMode: false, playbackActive: false, playbackLocked: true, replayMode: true,
     shipArt: document.body.classList.contains('classic') ? 'letters' : shipArtPref,
     precision: null,
   });
@@ -2563,7 +2637,7 @@ document.querySelector('#replay-share-make').addEventListener('click', async () 
     entries: actionLog.entries,
     battleId: game.battleRecordState?.battleId ?? null,
     dropped: actionLog.dropped,
-    loadoutFaithful: replayLoadoutIsDefault(game),
+    loadoutFaithful: replayLoadoutFaithful(game),
   });
   const encoded = await encodeReplay(artifact);
   window.history.replaceState(null, '', `#replay=${encoded}`);

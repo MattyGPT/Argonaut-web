@@ -179,13 +179,26 @@ export const seekReplay = (cursor, stardate) => {
 };
 
 /**
+ * Strip record bookkeeping and presentation-only top-level settings (`sound`)
+ * before comparing a live war against a rebuilt one. `replayOptionsFromGame`
+ * deliberately omits `sound`, so a live war with Tactical Sound on (or toggled
+ * mid-battle) must still compare equal to its sound-off rebuild.
+ */
+const normalizeForReplay = (game) => {
+  const stripped = stripBattleRecordMetadata(game);
+  if (!stripped || typeof stripped !== 'object' || Array.isArray(stripped)) return stripped;
+  const { sound: _sound, ...rest } = stripped;
+  return rest;
+};
+
+/**
  * Compare a replayed war with the live one. Metadata is stripped first, because
  * record bookkeeping (counters, the collector) is not part of the war's state and
  * `battleId` is derived but still not a rule output.
  */
 export const replayDivergence = (liveGame, replayedGame) => {
-  const a = JSON.stringify(stripBattleRecordMetadata(liveGame));
-  const b = JSON.stringify(stripBattleRecordMetadata(replayedGame));
+  const a = JSON.stringify(normalizeForReplay(liveGame));
+  const b = JSON.stringify(normalizeForReplay(replayedGame));
   if (a === b) return null;
   // Point at the first differing field rather than dumping two large blobs, so a
   // divergence is diagnosable instead of merely reported.

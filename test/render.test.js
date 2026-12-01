@@ -1606,7 +1606,7 @@ test('rendered panels include direct hide buttons and the legend popover include
   assert.equal(read('#toggle-objective').hidden, true);
 });
 
-test('replay mode announces locked state and clears stale live battle journal DOM', () => {
+test('replay mode announces locked state and clears stale live battle journal DOM without breaking live playback', () => {
   elements.clear();
   const game = createGame({ seed: 'replay-clear', reimagined: true });
   const journal = createJournal('live-war');
@@ -1619,8 +1619,16 @@ test('replay mode announces locked state and clears stale live battle journal DO
   renderGame(game, { journal });
   assert.match(read('#command-log').innerHTML, /Argo/);
 
-  assert.equal(commandReadiness(game, { playbackLocked: true }), 'Watching replay — commands disabled.');
-  renderGame(game, { journal: null, commandHistory: [], playbackLocked: true });
+  // Live playback lock (e.g. terminal events / trajectory) keeps the battle journal
+  // visible and announces resolving orders rather than replay mode.
+  assert.equal(commandReadiness(game, { playbackLocked: true }), 'Resolving orders — command unavailable.');
+  renderGame(game, { journal, playbackLocked: true });
+  assert.match(read('#command-log').innerHTML, /Argo/, 'live playback lock preserves the live battle journal');
+  assert.match(read('#console').innerHTML, /Resolving orders — command unavailable\./);
+
+  // Replay mode (replayMode: true, journal: null) announces replay lock and clears stale journal DOM.
+  assert.equal(commandReadiness(game, { playbackLocked: true, replayMode: true }), 'Watching replay — commands disabled.');
+  renderGame(game, { journal: null, commandHistory: [], playbackLocked: true, replayMode: true });
   assert.equal(read('#command-log').innerHTML, '');
   assert.equal(read('#battle-developments-log').innerHTML, '');
   assert.equal(read('#fleet-journal-log').innerHTML, '');
@@ -1628,6 +1636,41 @@ test('replay mode announces locked state and clears stale live battle journal DO
   assert.equal(read('#command-history').hidden, true);
   assert.match(read('#console').innerHTML, /Watching replay — commands disabled\./);
   assert.doesNotMatch(read('#console').innerHTML, /data-spectator-action="skip-end"/);
+});
+
+test('Reimagined helm displays turnBudgetRemaining and disables turn buttons at 0° left while Classic stays untouched', () => {
+  elements.clear();
+  const base = withPair(createGame({ seed: 'render-helm-budget', reimagined: true }),
+    'fed-flagship', { x: 100, y: 100, facing: 0 }, 'fed-cruiser-1', { x: 104, y: 100, facing: 90 });
+  renderGame(base, { contextShipId: 'fed-cruiser-1' });
+  assert.match(read('#console').innerHTML, /Turn arc left: 120° \(120°\/stardate budget\)/);
+  assert.doesNotMatch(read('#console').innerHTML, /data-facing-turn="-45" disabled/);
+  assert.match(read('#ship-menu').innerHTML, /Helm — heading 90° · Turn arc left: 120° \(120°\/stardate budget\):/);
+  assert.doesNotMatch(read('#ship-menu').innerHTML, /turning is free/);
+
+  // After burning 45° on the flagship, 75° remains and buttons stay enabled.
+  const turned45 = applyPlayerAction(base, { type: 'facing', deltaDegrees: 45 }).game;
+  elements.clear();
+  renderGame(turned45);
+  assert.match(read('#console').innerHTML, /Turn arc left: 75°/);
+  assert.doesNotMatch(read('#console').innerHTML, /data-facing-turn="45" disabled/);
+
+  // Exhausting the 120° budget disables both ±45° buttons in both console and ship menu.
+  const spentOwn = applyPlayerAction(turned45, { type: 'facing', degrees: 120 }).game;
+  const spentWing = applyPlayerAction(spentOwn, { type: 'facing', shipId: 'fed-cruiser-1', degrees: 210 }).game;
+  elements.clear();
+  renderGame(spentWing, { contextShipId: 'fed-cruiser-1' });
+  assert.match(read('#console').innerHTML, /Turn arc left: 0°/);
+  assert.match(read('#console').innerHTML, /data-facing-turn="-45" disabled/);
+  assert.match(read('#console').innerHTML, /data-facing-turn="45" disabled/);
+  assert.match(read('#ship-menu').innerHTML, /Turn arc left: 0°/);
+  assert.match(read('#ship-menu').innerHTML, /data-ship-facing="-45" data-facing-ship="fed-cruiser-1" disabled/);
+  assert.match(read('#ship-menu').innerHTML, /data-ship-facing="45" data-facing-ship="fed-cruiser-1" disabled/);
+
+  // Classic stays untouched.
+  elements.clear();
+  renderGame(createGame({ seed: 'render-helm-budget-classic' }));
+  assert.doesNotMatch(read('#console').innerHTML, /Turn arc left/);
 });
 
 test('journalCardsHtml does not duplicate defeat text inside journal-summary', () => {
@@ -1670,11 +1713,15 @@ test('Classic mode shows border coordinate ticks and real-time stardate uses sim
   assert.match(read('#map-coords').innerHTML, /100/);
 
   elements.clear();
-  const rt = createGame({ seed: 'rt-clock', reimagined: true, realtime: true });
+  const rt = createGame({ seed: 'rt-clock', reimagined: true, realtime: true, scenario: 'defend-xanadu' });
   rt.simTime = 1.4;
   renderGame(rt);
   assert.equal(read('#map-coords').hidden, true);
   assert.equal(read('#turn-readout').textContent, 'Stardate 2.4');
+  assert.match(read('#command-priorities').innerHTML, /Current stardate 2\.4\./);
+  assert.match(read('#report').innerHTML, /Now stardate 2\.4\./);
+  assert.equal(reportFor(rt, 'rollcall').title, 'Roll call, Stardate 2.4');
+  assert.equal(reportFor(rt, 'fleet').title, 'Fleet orders, Stardate 2.4');
 });
 
 test('console, report, and log escape HTML special characters safely', () => {

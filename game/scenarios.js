@@ -1,4 +1,5 @@
 import { FACTIONS, SCENARIOS } from './constants.js';
+import { simTimeOf } from './realtime.js';
 import { getShip } from './state.js';
 
 /** The scenario a war is being fought under; unknown or absent means annihilation. */
@@ -73,9 +74,10 @@ export const scenarioProgress = (game) => {
 
   if (scenario.id === 'defend-xanadu') {
     const base = getShip(game, 'xanadu');
+    const now = game.realtime ? (simTimeOf(game) + 1).toFixed(1) : game.turn;
     return [
       base ? `Xanadu: ${base.status} at ${base.x}, ${base.y}; shields ${base.shields}.` : 'Xanadu: lost.',
-      `Hold until stardate ${scenario.stardates}.  Now stardate ${game.turn}.`,
+      `Hold until stardate ${scenario.stardates}.  Now stardate ${now}.`,
     ];
   }
 

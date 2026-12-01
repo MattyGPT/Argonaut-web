@@ -1797,6 +1797,10 @@ test('hold Xanadu reports its progress against the target stardate', () => {
   const lines = scenarioProgress(game).join(' ');
   assert.match(lines, /Xanadu: active at 160, 160/);
   assert.ok(lines.includes(`Hold until stardate ${SCENARIOS['defend-xanadu'].stardates}.  Now stardate 7.`), lines);
+
+  const rt = { ...createGame({ seed: 'defend-progress-rt', reimagined: true, realtime: true, loadout: defaultLoadout(), scenario: 'defend-xanadu' }), turn: 2, simTime: 1.625 };
+  const rtLines = scenarioProgress(rt).join(' ');
+  assert.ok(rtLines.includes(`Hold until stardate ${SCENARIOS['defend-xanadu'].stardates}.  Now stardate 2.6.`), rtLines);
 });
 
 // --- Round 11: click to move, sensor honesty, command transfer, log growth ------

@@ -50,7 +50,12 @@ const LAUNCHER_IMPORT = "from './lib/browser.mjs'";
  * recording the failure and the reason it is not being fixed now.
  */
 export const QUARANTINE = Object.freeze({
-  'check-combat-feedback': 'Hardcodes a square camera window ({minX, minY, size}) that predates the isotropic projection, so the beam is compared against the wrong geometry. Deriving it through cameraWindow(..., aspect) as renderGame does is necessary but NOT sufficient — it still fails, so a second stale geometry assumption remains to be found',
+  // All five 2026-11-11 quarantined checks have left quarantine and are enforced:
+  //
+  // 'check-combat-feedback' left the quarantine after updating its beam/arc geometry
+  // assertions to match the isotropic cameraWindow(..., aspect) projection and
+  // single-rAF FX renderer.
+  //
   // 'check-battle-journal' left the quarantine after being re-architected to drive
   // the app's own game and journal state via route-injected harness (matching
   // check-journal-lifecycle) so ResizeObserver redraws the fixture itself rather

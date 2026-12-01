@@ -1,6 +1,6 @@
 import { commandPriorities, commandPrioritiesMarkup, commandOrderLines } from './command-priorities.js';
 import { compactContactIds, previousCompactContacts } from './contacts.js';
-import { ARCS, DOCKING, FACTIONS, GRID_SIZE, POWER_SINKS, PRIZE, RANGES, REFITS, STANCES, TERRAIN } from '../game/constants.js';
+import { ARCS, DOCKING, FACTIONS, GRID_SIZE, MANEUVER, POWER_SINKS, PRIZE, RANGES, REFITS, STANCES, TERRAIN } from '../game/constants.js';
 import { actionAvailability, canLaunchDrones, REALTIME_COOLDOWN, sensorContact } from '../game/actions.js';
 import { scenarioFor, scenarioProgress } from '../game/scenarios.js';
 import { isOperation } from '../game/operations.js';
@@ -42,6 +42,7 @@ import {
   stanceOf,
   struckArc,
   systemUnits,
+  turnBudgetRemaining,
 } from '../game/state.js';
 
 import { commandHistoryHtml } from './command-history.js';
@@ -303,10 +304,10 @@ const commandList = (game, actor) => {
 const cap = (value) => value[0].toUpperCase() + value.slice(1);
 
 export const commandReadiness = (game, view = {}) => {
-  if (view.playbackLocked) return 'Watching replay — commands disabled.';
+  if (view.replayMode) return 'Watching replay — commands disabled.';
   if (game.outcome) return game.operation ? 'Operation concluded.' : 'War concluded.';
   if (isSpectator(game)) return 'Observing — command unavailable.';
-  if (view.battlePaused || game.phase !== 'player') return 'Resolving orders — command unavailable.';
+  if (view.battlePaused || view.playbackLocked || game.phase !== 'player') return 'Resolving orders — command unavailable.';
   if (!game.realtime) {
     const acted = game.playerActed ?? {};
     if (acted.move && !acted.volley) return 'Maneuver spent — a volley remains this stardate, or pass to end it.';
@@ -611,19 +612,22 @@ const shipMenu = (game, actor, ship) => {
     stanceBlock = `<p class="menu-sub">Combat stance — firing is accurate but exposed; evasive is hard to hit but wild:</p><div class="order-grid stance-grid">${stanceButtons}</div>`;
   }
   // Directional shields (round 23, Reimagined): the helm turn and the shield-focus
-  // selector are free, persistent per-hull settings exactly like the stance — only
-  // your Federation hulls take them, and a drone has neither arcs nor a heading.
+  // selector are persistent per-hull settings (rate-limited to MANEUVER.turnRate
+  // per stardate) — only your Federation hulls take them, and a drone has neither
+  // arcs nor a heading.
   let helmBlock = '';
   if (canStance && hasArcs(game, ship)) {
     const heading = Math.round(facingOf(game, ship));
     const focus = arcFocusOf(game, ship);
+    const turnLeft = turnBudgetRemaining(game, ship);
+    const turnLocked = disabled || turnLeft === 0 ? ' disabled' : '';
     const turnButtons = [['-45', '↺ 45°'], ['45', '↻ 45°']]
-      .map(([delta, label]) => `<button data-ship-facing="${delta}" data-facing-ship="${escapeJournal(ship.id)}"${disabled}>${label}</button>`)
+      .map(([delta, label]) => `<button data-ship-facing="${delta}" data-facing-ship="${escapeJournal(ship.id)}"${turnLocked}>${label}</button>`)
       .join('');
     const focusButtons = [[null, 'Auto'], ...ARCS.map((arc) => [arc, ARC_LABELS[arc]])]
       .map(([arc, label]) => `<button data-ship-arc-focus="${arc ?? ''}" data-arc-focus-ship="${escapeJournal(ship.id)}"${focus === arc ? ' class="current"' : ''}${disabled}>${label}</button>`)
       .join('');
-    helmBlock = `<p class="menu-sub">Helm — heading ${heading}°; turning is free, and any burn sets the heading anyway:</p><div class="order-grid stance-grid">${turnButtons}</div>`
+    helmBlock = `<p class="menu-sub">Helm — heading ${heading}° · Turn arc left: ${turnLeft}° (${MANEUVER.turnRate}°/stardate budget):</p><div class="order-grid stance-grid">${turnButtons}</div>`
       + `<p class="menu-sub">Shield focus — recovery refills this arc first:</p><div class="order-grid stance-grid">${focusButtons}</div>`;
   }
   const note = commands || orders
@@ -992,14 +996,17 @@ const helmBar = (game, actor, view) => {
   const locked = game.phase !== 'player' || view.battlePaused ? ' disabled' : '';
   const heading = Math.round(facingOf(game, actor));
   const focus = arcFocusOf(game, actor);
+  const turnLeft = turnBudgetRemaining(game, actor);
+  const turnLocked = locked || turnLeft === 0 ? ' disabled' : '';
   const turnButtons = [['-45', '↺ 45°'], ['45', '↻ 45°']]
-    .map(([delta, label]) => `<button class="stance-btn" data-facing-turn="${delta}"${locked}>${label}</button>`)
+    .map(([delta, label]) => `<button class="stance-btn" data-facing-turn="${delta}"${turnLocked}>${label}</button>`)
     .join('');
   const focusButtons = [[null, 'Auto'], ...ARCS.map((arc) => [arc, ARC_LABELS[arc]])]
     .map(([arc, label]) => `<button class="stance-btn arc-btn" data-arc-focus="${arc ?? ''}"${focus === arc ? ' aria-pressed="true"' : ''}${locked}>${label}</button>`)
     .join('');
   return `<div class="stance-bar helm-bar">`
     + `<div class="power-head"><span>Helm</span><span class="heading-now">heading ${heading}°</span></div>`
+    + `<p class="menu-sub">Turn arc left: ${turnLeft}° (${MANEUVER.turnRate}°/stardate budget)</p>`
     + `<div class="stance-grid helm-grid">${turnButtons}</div>`
     + `<div class="power-head"><span>Shield focus</span><span class="heading-now">${focus ? ARC_LABELS[focus] : 'auto (weakest)'}</span></div>`
     + `<div class="stance-grid arc-grid">${focusButtons}</div>`
@@ -1066,6 +1073,8 @@ const renderMapLegend = (game, shipArt) => {
     : 'click a ship for its commands · click empty space to maneuver';
 };
 
+const stardateLabel = (game) => (game?.realtime ? (simTimeOf(game) + 1).toFixed(1) : String(game?.turn ?? 1));
+
 export const renderGame = (game, view = {}) => {
   const priorities = document.querySelector('#command-priorities');
   if (priorities) {
@@ -1082,7 +1091,7 @@ export const renderGame = (game, view = {}) => {
   const log = document.querySelector('#log');
 
   document.querySelector('#seed-readout').textContent = `SEED ${game.seed}`;
-  document.querySelector('#turn-readout').textContent = `Stardate ${game.realtime ? (simTimeOf(game) + 1).toFixed(1) : game.turn}`;
+  document.querySelector('#turn-readout').textContent = `Stardate ${stardateLabel(game)}`;
   // Hull coordinates and ranges are absolute map units; the field is drawn as a
   // percentage of `game.gridSize`, which is wider in a Reimagined war.
   const grid = game.gridSize ?? GRID_SIZE;
@@ -1441,8 +1450,8 @@ export const renderGame = (game, view = {}) => {
   const commandHistory = document.querySelector('#command-history');
   const commandLog = document.querySelector('#command-log');
   const journalAnnouncement = renderBattleJournal(
-    view.playbackLocked ? null : view.journal,
-    { keepCommandLog: Boolean(!view.playbackLocked && view.commandHistory?.length) },
+    view.journal,
+    { keepCommandLog: Boolean(!view.replayMode && view.commandHistory?.length) },
   );
   const historical = document.querySelector('#journal-history-status');
   if (historical) historical.hidden = !view.journalHistorical;
@@ -1456,7 +1465,7 @@ export const renderGame = (game, view = {}) => {
   if (finish) finish.disabled = !view.playbackActive;
   const preference = document.querySelector('#playback-mode');
   if (preference) preference.disabled = Boolean(view.playbackLocked);
-  if ((!view.journal || view.playbackLocked) && commandHistory && commandLog) {
+  if (!view.journal && commandHistory && commandLog) {
     commandHistory.hidden = !view.commandHistory?.length;
     updateScrolledContent(commandLog, commandHistoryHtml(view.commandHistory));
   }
@@ -1526,7 +1535,7 @@ export const reportFor = (game, type) => {
   if (type === 'rollcall') {
     const command = getShip(game, game.playerShipId);
     return {
-      title: `Roll call, Stardate ${game.turn}`,
+      title: `Roll call, Stardate ${stardateLabel(game)}`,
       // The original's roll call is a Ship / Alliance / Location / Distance / Status /
       // Course table; Course is the one column the remake does not track.
       lines: game.ships.map((ship) => {
@@ -1588,7 +1597,7 @@ export const reportFor = (game, type) => {
         return `${ship.name}${prizeNote(ship)} — ${describeOrder(game, standing)}${stanceNote}${arcNote}${mark}; condition ${alertLevel(ship)} at ${coordOf(ship)}.`;
       });
     return {
-      title: `Fleet orders, Stardate ${game.turn}`,
+      title: `Fleet orders, Stardate ${stardateLabel(game)}`,
       lines: [...lines, 'Select a Federation ship on the tactical map to change its orders.'],
     };
   }

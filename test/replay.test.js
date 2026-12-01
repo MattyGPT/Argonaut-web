@@ -238,6 +238,26 @@ test('the artifact carries the options that change the war, including precision,
   assert.equal(replayOptionsFromGame(plain).precision, undefined, 'precision is omitted when off');
 });
 
+test('replayDivergence ignores presentation-only sound so Tactical Sound wars verify cleanly', () => {
+  const initial = createGame({ seed: 'snd-1', sound: true });
+  const rebuiltInitial = createGame({ seed: initial.seed, ...replayOptionsFromGame(initial) });
+  assert.equal(initial.sound, true);
+  assert.equal(rebuiltInitial.sound, false);
+  assert.equal(replayDivergence(initial, rebuiltInitial), null, 'sound-on live war matches sound-off rebuild');
+
+  // Full war with sound enabled (and toggled) replays with zero divergence.
+  const flown = flyWar('snd-1-full', false);
+  const soundEnabledLive = { ...flown.game, sound: true };
+  const rebuilt = replayWar({
+    seed: soundEnabledLive.seed,
+    options: replayOptionsFromGame(soundEnabledLive),
+    entries: flown.log.entries,
+    battleId: flown.battleId,
+  });
+  assert.equal(rebuilt.game.sound, false, 'replayed war omits presentation-only sound');
+  assert.equal(replayDivergence(soundEnabledLive, rebuilt.game), null, 'replayDivergence ignores sound on full wars');
+});
+
 for (const reimagined of [false, true]) {
   const modeLabel = reimagined ? 'Reimagined+Precision' : 'Classic+Precision';
   test(`${modeLabel} wars with called phaser shots and power dials replay byte-identically`, () => {
