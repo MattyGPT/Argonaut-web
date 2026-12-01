@@ -27,6 +27,7 @@ import {
   isAce,
   isActive,
   isDrone,
+  isImmovable,
   isNeutral,
   isSpectator,
   isTractorHeld,
@@ -49,12 +50,11 @@ import { journalView } from './battle-journal.js';
 import { updateConsole, updateScrolledContent } from './console-state.js';
 import { simTimeOf } from '../game/realtime.js';
 import { factionBadgeHtml, factionBadgeSvg, factionText } from './faction-identity.js';
+import { escapeHtml as escapeJournal } from './html.js';
 
-const escapeJournal = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[char]);
 const journalReaders = new WeakMap();
 const journalReaderHtml = new WeakMap();
+const legendCache = new WeakMap();
 const journalReaderIds = ['command-log', 'your-ship-effects', 'battle-developments-log', 'fleet-journal-log', 'journal-log'];
 
 // These cards receive only the event-time projection. Historical names, results
@@ -63,7 +63,9 @@ export const journalCardsHtml = (cards = [], region = 'history') => cards.map((c
   const id = `${region}-${encodeURIComponent(card.id)}`;
   const automatic = card.source === 'automatic' || card.source === 'auto-conn';
   const summary = (card.source === 'legacy' ? card.lines?.[0] : card.actionSummary ?? card.summary) ?? card.summary ?? '';
-  const defeats = (card.defeats ?? []).map((outcome) => `<span class="journal-defeat${outcome.friendlyLoss ? ' friendly-loss' : ''}" data-defeat-kind="${escapeJournal(outcome.kind)}">${escapeJournal(outcome.text)}</span>`).join('');
+  const defeatList = card.defeats ?? [];
+  const defeatCovered = defeatList.length > 0 && defeatList.some((outcome) => outcome.text === summary || outcome.text === `Friendly loss: ${summary}`);
+  const defeats = defeatList.map((outcome) => `<span class="journal-defeat${outcome.friendlyLoss ? ' friendly-loss' : ''}" data-defeat-kind="${escapeJournal(outcome.kind)}">${escapeJournal(outcome.text)}</span>`).join('');
   // Some causal summaries already carry their current state. Avoid repeating
   // that label; state still comes exclusively from the projected card contract.
   const status = card.status === 'pending' && !summary.toLowerCase().includes('awaiting impact') ? 'Launched; awaiting impact'
@@ -77,7 +79,7 @@ export const journalCardsHtml = (cards = [], region = 'history') => cards.map((c
   const identityLine = [...identities.values()].map((snapshot) => `<span>${escapeJournal(snapshot.name)} · ${factionBadgeHtml(snapshot.faction)}</span>`).join(' · ');
   const stampIdentity = [...identities.values()][0];
   return `<li id="${escapeJournal(id)}" class="journal-card" data-journal-id="${escapeJournal(card.id)}" data-journal-sequence="${card.sequence}">
-    <details><summary><span class="command-stamp">Stardate ${escapeJournal(card.source === 'legacy' ? card.simTime : Math.round((card.simTime + 1) * 10) / 10)}${automatic ? ' · Automatic conn' : card.source === 'legacy' ? ` · ${escapeJournal(card.actor?.name)} · Legacy text record` : ''}${stampIdentity ? ` · ${factionBadgeHtml(stampIdentity.faction)}` : ''}</span>${defeats}<span class="journal-summary">${escapeJournal(summary)}</span>${status ? `<span class="journal-state">${status}</span>` : ''}</summary>
+    <details><summary><span class="command-stamp">Stardate ${escapeJournal(card.source === 'legacy' ? card.simTime : Math.round((card.simTime + 1) * 10) / 10)}${automatic ? ' · Automatic conn' : card.source === 'legacy' ? ` · ${escapeJournal(card.actor?.name)} · Legacy text record` : ''}${stampIdentity ? ` · ${factionBadgeHtml(stampIdentity.faction)}` : ''}</span>${defeats}${summary && !defeatCovered ? `<span class="journal-summary">${escapeJournal(summary)}</span>` : ''}${status ? `<span class="journal-state">${status}</span>` : ''}</summary>
     ${identityLine ? `<p class="journal-identities">At event time: ${identityLine}</p>` : ''}
     ${(card.lines ?? []).map((line) => `<p>${escapeJournal(line)}</p>`).join('')}
     ${card.earlierDetailDiscarded ? '<p class="journal-note">Earlier detail discarded; this is a partial record.</p>' : ''}</details></li>`;
@@ -101,17 +103,51 @@ const updateJournalReader = (root, html) => {
   if (focusInCard && active?.isConnected && document.activeElement !== active) active.focus?.({ preventScroll: true });
 };
 
-export const renderBattleJournal = (journal) => {
+const clearBattleJournal = (root, { keepCommandLog = false } = {}) => {
+  if (!root) return;
+  journalReaders.delete(root);
+  const get = (id) => document.querySelector(`#${id}`);
+  for (const id of journalReaderIds) {
+    if (keepCommandLog && id === 'command-log') continue;
+    const node = get(id);
+    if (!node) continue;
+    journalReaderHtml.delete(node);
+    if ('innerHTML' in node) node.innerHTML = '';
+    if ('scrollTop' in node) node.scrollTop = 0;
+  }
+  for (const id of ['command-history', 'your-ship-effects', 'battle-developments', 'fleet-journal-log', 'journal-latest']) {
+    if (keepCommandLog && id === 'command-history') continue;
+    const node = get(id);
+    if (node) node.hidden = true;
+  }
+  for (const id of ['fleet-unread', 'journal-retention']) {
+    const node = get(id);
+    if (node) node.textContent = '';
+  }
+};
+
+export const renderBattleJournal = (journal, options = {}) => {
   const root = document.querySelector('#battle-journal');
-  if (!root || !journal) return null;
+  if (!root) return null;
+  if (!journal) { clearBattleJournal(root, options); return null; }
   let reader = journalReaders.get(root);
   if (!reader || reader.battleId !== journal.battleId) {
-    reader = { battleId: journal.battleId, filter: 'all', seen: 0, fleetSeen: 0, announced: 0, model: null };
+    reader = { battleId: journal.battleId, filter: 'all', seen: 0, fleetSeen: 0, announced: 0, model: null, derivedModel: null, derived: null };
     journalReaders.set(root, reader);
   }
   const model = reader.journal === journal ? reader.model : journalView(journal);
   reader.journal = journal;
   reader.model = model;
+  if (reader.derivedModel !== model) {
+    const all = [...model.yourShip, ...model.battleDevelopments, ...model.fleetTraffic]
+      .sort((a, b) => a.sequence < 0 && b.sequence < 0 ? a.sequence - b.sequence : b.sequence - a.sequence);
+    reader.derivedModel = model;
+    reader.derived = {
+      all,
+      allEvents: all.flatMap((card) => card.events ?? []),
+      fleetEvents: model.fleetTraffic.flatMap((card) => card.events ?? []),
+    };
+  }
   const get = (id) => document.querySelector(`#${id}`);
   const pageReading = () => (root.getBoundingClientRect?.().top ?? 0) < -2;
   const away = () => journalReaderIds.some((id) => (get(id)?.scrollTop ?? 0) > 2) || (root.scrollTop ?? 0) > 2 || pageReading();
@@ -119,15 +155,30 @@ export const renderBattleJournal = (journal) => {
   const expanded = get('journal-expanded');
   const markFleetRead = () => {
     const region = get('fleet-journal-log');
-    if (!fleet?.open || (region?.scrollTop ?? 0) > 2) return;
+    const current = journalReaders.get(root);
+    if (!current?.model || !fleet?.open || (region?.scrollTop ?? 0) > 2) return;
     const first = region.firstElementChild;
     if (!first?.getBoundingClientRect) return;
     const top = first.getBoundingClientRect().top;
     const bounds = region.getBoundingClientRect();
     const panel = root.getBoundingClientRect();
-    if (top >= Math.max(0, bounds.top, panel.top) - 2 && top < Math.min(globalThis.window.innerHeight, bounds.bottom, panel.bottom)) journalReaders.get(root).fleetSeen = journalReaders.get(root).model.latestSequence;
+    if (top >= Math.max(0, bounds.top, panel.top) - 2 && top < Math.min(globalThis.window.innerHeight, bounds.bottom, panel.bottom)) current.fleetSeen = current.model.latestSequence;
+  };
+  const syncReadState = (current) => {
+    if (!current?.derived) return;
+    const unread = current.derived.allEvents.filter((event) => event.sequence > current.seen).length;
+    const fleetUnread = current.derived.fleetEvents.filter((event) => event.sequence > current.fleetSeen).length;
+    const fleetBadge = get('fleet-unread');
+    if (fleetBadge) fleetBadge.textContent = fleetUnread ? `· ${fleetUnread} unread` : '';
+    const latest = get('journal-latest');
+    if (latest) {
+      latest.hidden = !away();
+      latest.textContent = unread ? `${unread} new event${unread === 1 ? '' : 's'} · Return to latest` : 'Return to latest';
+    }
   };
   const draw = () => {
+    const current = journalReaders.get(root);
+    if (!current?.model) return;
     const pageAnchor = pageReading() ? [...root.querySelectorAll('[data-journal-id]')].find((node) => !node.closest('[hidden]')
       && (!node.closest('#fleet-traffic') || fleet.open) && (!node.closest('#journal-expanded') || expanded.open)
       && node.getBoundingClientRect().height > 0 && node.getBoundingClientRect().bottom > 0 && node.getBoundingClientRect().top < globalThis.window.innerHeight) : null;
@@ -135,28 +186,22 @@ export const renderBattleJournal = (journal) => {
     const heldReader = journalReaderIds.map(get).find((node) => (node?.scrollTop ?? 0) > 2 && node.children);
     const held = heldReader ? [...heldReader.children].find((node) => node.getBoundingClientRect().bottom > heldReader.getBoundingClientRect().top) : null;
     const heldTop = held?.getBoundingClientRect().top;
-    const current = journalReaders.get(root);
-    const model = current.model;
-    const commands = model.recentCommands;
+    const activeModel = current.model;
+    const commands = activeModel.recentCommands;
     const commandIds = new Set(commands.map((card) => card.id));
-    const effects = model.yourShip.filter((card) => !commandIds.has(card.id) && (!card.isOwnCommand || card.events.some((event) => event.kind === 'ordnance-impact'))).slice(0, 12);
+    const effects = activeModel.yourShip.filter((card) => !commandIds.has(card.id) && (!card.isOwnCommand || card.events.some((event) => event.kind === 'ordnance-impact'))).slice(0, 12);
     get('command-history').hidden = !commands.length && !effects.length;
     get('your-ship-effects').hidden = !effects.length;
-    get('battle-developments').hidden = !model.battleDevelopments.length;
-    get('fleet-journal-log').hidden = !model.fleetTraffic.length;
+    get('battle-developments').hidden = !activeModel.battleDevelopments.length;
+    get('fleet-journal-log').hidden = !activeModel.fleetTraffic.length;
     updateJournalReader(get('command-log'), journalCardsHtml(commands, 'own'));
     updateJournalReader(get('your-ship-effects'), journalCardsHtml(effects, 'effect'));
-    updateJournalReader(get('battle-developments-log'), journalCardsHtml(model.battleDevelopments.slice(0, 6), 'development'));
-    if (fleet?.open || !fleet?.tagName) updateJournalReader(get('fleet-journal-log'), journalCardsHtml(model.fleetTraffic, 'fleet'));
-    const all = [...model.yourShip, ...model.battleDevelopments, ...model.fleetTraffic].sort((a, b) => a.sequence < 0 && b.sequence < 0 ? a.sequence - b.sequence : b.sequence - a.sequence);
-    if (expanded?.open || !expanded?.tagName) updateJournalReader(get('journal-log'), journalCardsHtml(all.filter((card) => current.filter === 'all' || card.group === current.filter), 'full'));
-    get('journal-retention').textContent = model.truncated ? 'Earlier battle detail has been discarded. This journal contains the available retained records.' : 'Available retained records · newest first';
+    updateJournalReader(get('battle-developments-log'), journalCardsHtml(activeModel.battleDevelopments.slice(0, 6), 'development'));
+    if (fleet?.open || !fleet?.tagName) updateJournalReader(get('fleet-journal-log'), journalCardsHtml(activeModel.fleetTraffic, 'fleet'));
+    if (expanded?.open || !expanded?.tagName) updateJournalReader(get('journal-log'), journalCardsHtml(current.derived.all.filter((card) => current.filter === 'all' || card.group === current.filter), 'full'));
+    get('journal-retention').textContent = activeModel.truncated ? 'Earlier battle detail has been discarded. This journal contains the available retained records.' : 'Available retained records · newest first';
     for (const button of root.querySelectorAll?.('[data-journal-filter]') ?? []) button.setAttribute('aria-pressed', String(button.dataset.journalFilter === current.filter));
-    const unread = all.flatMap((card) => card.events ?? []).filter((event) => event.sequence > current.seen).length;
-    const fleetUnread = model.fleetTraffic.flatMap((card) => card.events ?? []).filter((event) => event.sequence > current.fleetSeen).length;
-    get('fleet-unread').textContent = fleetUnread ? `· ${fleetUnread} unread` : '';
-    get('journal-latest').hidden = !away();
-    get('journal-latest').textContent = unread ? `${unread} new event${unread === 1 ? '' : 's'} · Return to latest` : 'Return to latest';
+    syncReadState(current);
     if (held?.isConnected) root.scrollTop += held.getBoundingClientRect().top - heldTop;
     if (pageAnchor?.isConnected) globalThis.window?.scrollBy(0, pageAnchor.getBoundingClientRect().top - pageAnchorTop);
   };
@@ -166,6 +211,7 @@ export const renderBattleJournal = (journal) => {
     root.dataset.journalWired = 'true';
     root.addEventListener('click', (event) => {
       const current = journalReaders.get(root);
+      if (!current?.model) return;
       const filter = event.target.closest?.('[data-journal-filter]');
       if (filter) { current.filter = filter.dataset.journalFilter; get('journal-log').scrollTop = 0; draw(); }
       if (event.target.closest?.('#journal-latest')) {
@@ -173,19 +219,29 @@ export const renderBattleJournal = (journal) => {
         root.scrollTop = 0;
         if (pageReading()) root.scrollIntoView({ block: 'start' });
         current.seen = current.model.latestSequence;
-        if (fleet.open) current.fleetSeen = current.model.latestSequence;
+        if (fleet?.open) current.fleetSeen = current.model.latestSequence;
         draw();
       }
     });
     root.addEventListener('toggle', (event) => {
-      if (event.target === fleet && fleet.open) journalReaders.get(root).fleetSeen = journalReaders.get(root).model.latestSequence;
+      const current = journalReaders.get(root);
+      if (!current?.model) return;
+      if (event.target === fleet && fleet.open) current.fleetSeen = current.model.latestSequence;
       draw();
     }, true);
-    const readPosition = (event) => {
+    let scrollRaf = null;
+    const flushScroll = () => {
+      scrollRaf = null;
       const current = journalReaders.get(root);
+      if (!current?.model) return;
       if (!away()) current.seen = current.model.latestSequence;
       markFleetRead();
-      draw();
+      syncReadState(current);
+    };
+    const readPosition = () => {
+      if (typeof globalThis.requestAnimationFrame !== 'function') { flushScroll(); return; }
+      if (scrollRaf !== null) return;
+      scrollRaf = globalThis.requestAnimationFrame(flushScroll);
     };
     root.addEventListener('scroll', readPosition, true);
     globalThis.window?.addEventListener('scroll', readPosition, { passive: true });
@@ -247,6 +303,7 @@ const commandList = (game, actor) => {
 const cap = (value) => value[0].toUpperCase() + value.slice(1);
 
 export const commandReadiness = (game, view = {}) => {
+  if (view.playbackLocked) return 'Watching replay — commands disabled.';
   if (game.outcome) return game.operation ? 'Operation concluded.' : 'War concluded.';
   if (isSpectator(game)) return 'Observing — command unavailable.';
   if (view.battlePaused || game.phase !== 'player') return 'Resolving orders — command unavailable.';
@@ -434,7 +491,7 @@ export const updateTargetReadiness = (game, view = {}) => {
   for (const button of document.querySelectorAll?.('[data-ship-command]') ?? []) {
     const type = button.dataset.shipCommand === 'tractor-direct' ? 'tractor' : button.dataset.shipCommand;
     const result = targetExplanation(game, { type, targetId: button.dataset.shipTarget, ...(type === 'transport' ? { amount: 1 } : {}) }, { ...view, arcPreview: false, compact: true });
-    button.disabled = !result.available;
+    button.disabled = !result.available || Boolean(view.playbackLocked);
     const reason = document.getElementById?.(button.getAttribute('aria-describedby'));
     if (reason) reason.textContent = result.text;
   }
@@ -442,10 +499,14 @@ export const updateTargetReadiness = (game, view = {}) => {
     if (!targetedCommands.has(button.dataset.command)) continue;
     const result = actionAvailability(game, { type: button.dataset.command });
     const unavailable = !result.available && !result.requiresTarget;
-    button.disabled = unavailable || Boolean(view.battlePaused) || isSpectator(game);
+    button.disabled = unavailable || Boolean(view.battlePaused) || Boolean(view.playbackLocked) || isSpectator(game);
     const reason = document.getElementById?.(`command-${button.dataset.command}-reason`);
     if (reason) {
-      reason.textContent = view.battlePaused ? 'Resolving orders — command unavailable.' : isSpectator(game) ? 'Observing — command unavailable.' : unavailable ? result.reason : '';
+      reason.textContent = view.battlePaused
+        ? 'Resolving orders — command unavailable.'
+        : (isSpectator(game) || view.playbackLocked)
+          ? ''
+          : unavailable ? result.reason : '';
       reason.hidden = !reason.textContent;
     }
   }
@@ -471,22 +532,22 @@ const arcReadout = (game, ship) => {
 const shipMenu = (game, actor, ship) => {
   const disabled = game.phase !== 'player' ? ' disabled' : '';
   const own = ship.id === actor?.id;
-  const captain = game.reimagined && game.scanned?.[ship.id] ? ship.captain : null;
+  const captain = game.reimagined && game.scanned?.[ship.id] && !isDrone(ship) ? ship.captain : null;
   const remaining = Math.max(0, (game.readyAt?.[actor?.id] ?? 0) - simTimeOf(game));
   const lines = [
-    `${factionBadgeHtml(ship.faction)} ${ship.className.toLowerCase()} · ${ship.status}`,
+    `${factionBadgeHtml(ship.faction)} ${escapeJournal(ship.className.toLowerCase())} · ${escapeJournal(ship.status)}`,
     `<span id="menu-target-distance">${own ? 'your command ship' : `${distance(actor, ship).toFixed(1)} away`}</span> · shields ${ship.shields} · crew ${ship.crew} · reported stardate ${(simTimeOf(game) + 1).toFixed(1)}`,
     ...(game.realtime ? [`<span id="menu-command-cycle">${remaining > 0 ? `Shared command cycle: ${remaining.toFixed(1)} stardates remaining. Scans are free.` : 'Shared command cycle ready. Scans are free.'}</span>`] : []),
-    ...(captain ? [`Captain ${captain}${isAce(ship) ? ` · an ace, ${ship.kills} kills` : ''}`] : []),
+    ...(captain ? [`Captain ${escapeJournal(captain)}${isAce(ship) ? ` · an ace, ${ship.kills} kills` : ''}`] : []),
     // A drone has nobody aboard (round 20): the menu says so plainly instead of
     // reading an absent captain.
-    ...(isDrone(ship) ? [`Unmanned fighter drone of the ${getShip(game, ship.droneOf)?.name ?? 'fleet'} · no crew, never boarded`] : []),
+    ...(isDrone(ship) ? [`Unmanned fighter drone of the ${escapeJournal(getShip(game, ship.droneOf)?.name ?? 'fleet')} · no crew, never boarded`] : []),
     // An enemy's combat stance is readable intel in a Reimagined war (round 21) —
     // it tells you how hard it is to hit and how sharp its own guns are. Your own
     // hulls show their stance as the selector below instead. A neutral merchant
     // (round 24) holds no stance — it is a civilian, not a combatant.
     ...(game.reimagined && isActive(ship) && ship.faction !== actor?.faction && !isNeutral(ship)
-      ? [`Combat stance: ${stanceOf(game, ship)}.`]
+      ? [`Combat stance: ${escapeJournal(stanceOf(game, ship))}.`]
       : []),
     // Round 24: encounter hulls tell you what they are in plain words.
     ...(isNeutral(ship)
@@ -506,14 +567,14 @@ const shipMenu = (game, actor, ship) => {
     // A prize of your alliance tells its story in the menu (round 17); the record
     // only exists in a Reimagined war, so no mode check is needed here.
     ...(ship.prize && ship.faction === actor?.faction
-      ? [`Prize of war — taken from the ${ship.prize.from} at stardate ${ship.prize.turn}; prize crew ${ship.crew}/${crewCapacity(ship)}${ship.crew < crewCapacity(ship) * PRIZE.manningFloor ? ' — under-manned, engines and guns degraded' : ''}`]
+      ? [`Prize of war — taken from the ${escapeJournal(ship.prize.from)} at stardate ${ship.prize.turn}; prize crew ${ship.crew}/${crewCapacity(ship)}${ship.crew < crewCapacity(ship) * PRIZE.manningFloor ? ' — under-manned, engines and guns degraded' : ''}`]
       : []),
   ];
   const commands = menuCommands(game, actor, ship)
     .map(([type, label]) => {
       const result = targetExplanation(game, { type: type === 'tractor-direct' ? 'tractor' : type, targetId: ship.id, ...(type === 'transport' ? { amount: 1 } : {}) }, { arcPreview: false, compact: true });
       const id = `menu-${type}-reason`;
-      return `<div class="command-control" data-console-key="menu-${type}"><button data-ship-command="${type}" data-ship-target="${ship.id}" aria-describedby="${id}"${!result.available ? ' disabled' : ''}>${label}</button><span id="${id}" class="action-explanation">${escapeJournal(result.text)}</span></div>`;
+      return `<div class="command-control" data-console-key="menu-${type}"><button data-ship-command="${type}" data-ship-target="${escapeJournal(ship.id)}" aria-describedby="${id}"${!result.available ? ' disabled' : ''}>${escapeJournal(label)}</button><span id="${id}" class="action-explanation">${escapeJournal(result.text)}</span></div>`;
     })
     .join('');
   let orders = '';
@@ -528,12 +589,12 @@ const shipMenu = (game, actor, ship) => {
       ...(game.operation && !own && ship.id !== game.operation.targetId ? ['Recover prize commits up to 10 crew (leaving at least one aboard), then both ships withdraw independently. Capture alone is not recovery.', 'Rescue Sentinel uses balanced reactor power if this hull has no manual allocation; existing power settings are preserved.'] : []),
     ].filter(Boolean);
     const buttons = orderButtonsFor(game, ship)
-      .map(([type, label]) => `<button data-order="${type}" data-order-ship="${ship.id}"${standing?.type === type ? ' class="current"' : ''}${disabled}>${label}</button>`)
+      .map(([type, label]) => `<button data-order="${type}" data-order-ship="${escapeJournal(ship.id)}"${standing?.type === type ? ' class="current"' : ''}${disabled}>${escapeJournal(label)}</button>`)
       .join('');
     const docked = dockedAt(game, ship);
     const refitTaken = game.refits?.[ship.id];
     const refitGrid = docked && !refitTaken
-      ? `<p class="menu-sub">One refit at ${docked.name}, once per war:</p><div class="order-grid">${Object.entries(REFITS).filter(([id]) => id !== 'reactor' || game.reimagined).map(([id, refit]) => `<button data-refit="${id}" data-refit-ship="${ship.id}"${disabled}>${refit.label}</button>`).join('')}</div>`
+      ? `<p class="menu-sub">One refit at ${escapeJournal(docked.name)}, once per war:</p><div class="order-grid">${Object.entries(REFITS).filter(([id]) => id !== 'reactor' || game.reimagined).map(([id, refit]) => `<button data-refit="${escapeJournal(id)}" data-refit-ship="${escapeJournal(ship.id)}"${disabled}>${escapeJournal(refit.label)}</button>`).join('')}</div>`
       : '';
     orders = `<p class="menu-sub">${orderLines.map(escapeJournal).join(' ')}</p><div class="order-grid">${buttons}</div>${refitGrid}`;
   }
@@ -545,7 +606,7 @@ const shipMenu = (game, actor, ship) => {
   if (canStance) {
     const current = stanceOf(game, ship);
     const stanceButtons = STANCES
-      .map((stance) => `<button data-ship-stance="${stance}" data-stance-ship="${ship.id}"${current === stance ? ' class="current"' : ''}${disabled}>${cap(stance)}</button>`)
+      .map((stance) => `<button data-ship-stance="${stance}" data-stance-ship="${escapeJournal(ship.id)}"${current === stance ? ' class="current"' : ''}${disabled}>${cap(stance)}</button>`)
       .join('');
     stanceBlock = `<p class="menu-sub">Combat stance — firing is accurate but exposed; evasive is hard to hit but wild:</p><div class="order-grid stance-grid">${stanceButtons}</div>`;
   }
@@ -557,10 +618,10 @@ const shipMenu = (game, actor, ship) => {
     const heading = Math.round(facingOf(game, ship));
     const focus = arcFocusOf(game, ship);
     const turnButtons = [['-45', '↺ 45°'], ['45', '↻ 45°']]
-      .map(([delta, label]) => `<button data-ship-facing="${delta}" data-facing-ship="${ship.id}"${disabled}>${label}</button>`)
+      .map(([delta, label]) => `<button data-ship-facing="${delta}" data-facing-ship="${escapeJournal(ship.id)}"${disabled}>${label}</button>`)
       .join('');
     const focusButtons = [[null, 'Auto'], ...ARCS.map((arc) => [arc, ARC_LABELS[arc]])]
-      .map(([arc, label]) => `<button data-ship-arc-focus="${arc ?? ''}" data-arc-focus-ship="${ship.id}"${focus === arc ? ' class="current"' : ''}${disabled}>${label}</button>`)
+      .map(([arc, label]) => `<button data-ship-arc-focus="${arc ?? ''}" data-arc-focus-ship="${escapeJournal(ship.id)}"${focus === arc ? ' class="current"' : ''}${disabled}>${label}</button>`)
       .join('');
     helmBlock = `<p class="menu-sub">Helm — heading ${heading}°; turning is free, and any burn sets the heading anyway:</p><div class="order-grid stance-grid">${turnButtons}</div>`
       + `<p class="menu-sub">Shield focus — recovery refills this arc first:</p><div class="order-grid stance-grid">${focusButtons}</div>`;
@@ -570,7 +631,7 @@ const shipMenu = (game, actor, ship) => {
     : `<p class="menu-sub">${own ? 'Your command ship — open another hull to act on it.' : 'Nothing can reach this hull.'}</p>`;
   // The schematic goes last: the menu's job is to let the player act, so the
   // command grid stays above the fold and the interior readout extends below it.
-  return `<h3>${ship.name}</h3><ul class="menu-info">${lines.map((line) => `<li>${line}</li>`).join('')}</ul>${commands ? `<div class="menu-grid">${commands}</div>` : ''}${orders}${stanceBlock}${helmBlock}${schematicHtml(game, ship)}${note}`;
+  return `<h3>${escapeJournal(ship.name)}</h3><ul class="menu-info">${lines.map((line) => `<li>${line}</li>`).join('')}</ul>${commands ? `<div class="menu-grid">${commands}</div>` : ''}${orders}${stanceBlock}${helmBlock}${schematicHtml(game, ship)}${note}`;
 };
 
 /**
@@ -605,8 +666,25 @@ const placeBesideHull = (node, map, ship, win, width = '16rem') => {
   node.style.setProperty('--tail-y', `${Math.max(10, Math.min(py - top, node.offsetHeight - 10))}px`);
 };
 
+/** Reposition open map popovers during transform-only camera pans/zooms. */
+export const repositionMapOverlays = (game, view = {}, win = null) => {
+  const map = document.querySelector('#map');
+  if (!map) return;
+  const windowRect = win ?? mapWindowOf(game, view);
+  const menu = document.querySelector('#ship-menu');
+  if (menu?.hasAttribute?.('open') && view.contextShipId) {
+    const ship = getShip(game, view.contextShipId);
+    if (ship) placeBesideHull(menu, map, ship, windowRect);
+  }
+  const card = document.querySelector('#sensor-card');
+  if (card?.hasAttribute?.('open') && view.hoverShipId) {
+    const ship = getShip(game, view.hoverShipId);
+    if (ship) placeBesideHull(card, map, ship, windowRect, CARD_WIDTH);
+  }
+};
+
 /** Whether the sensor card may own the field at all: the click menu, a resolution pause, and a war you merely watch all outrank it. */
-const cardAllowed = (game, view = {}) => !game.outcome && !isSpectator(game) && !view.battlePaused && !view.contextShipId;
+const cardAllowed = (game, view = {}) => !game.outcome && !isSpectator(game) && !view.battlePaused && !view.playbackLocked && !view.contextShipId;
 
 const CARD_WIDTH = '15rem';
 
@@ -843,7 +921,7 @@ const renderMinimap = (game, win, isVisible, view = {}) => {
   const miniOffsets = fanOutOffsets(game.ships.filter(isVisible), { spacing: 12, maxRadius: 24 });
   const dots = game.ships
     .filter(isVisible)
-    .map((ship) => `<span class="mini-dot ${ship.faction}${ship.id === game.playerShipId ? ' you' : ''} ${ship.status}${ship.id === view.contextShipId ? ' selected' : ''}" data-ship-id="${ship.id}" style="--mx:${frac(ship.x)};--my:${frac(ship.y)};--mdx:${miniOffsets.get(ship.id)?.dx ?? 0}px;--mdy:${miniOffsets.get(ship.id)?.dy ?? 0}px" role="img" aria-label="${escapeJournal(ship.name)}, ${factionText(ship.faction)}, ${ship.status}${ship.id === game.playerShipId ? ', command ship' : ''}${ship.id === view.contextShipId ? ', selected' : ''}">${ship.status === 'destroyed' ? '<span class="mini-wreck" aria-hidden="true">×</span>' : factionBadgeSvg(ship.faction)}</span>`)
+    .map((ship) => `<span class="mini-dot ${ship.faction}${ship.id === game.playerShipId ? ' you' : ''} ${ship.status}${ship.id === view.contextShipId ? ' selected' : ''}" data-ship-id="${ship.id}" style="--mx:${frac(ship.x)};--my:${frac(ship.y)};--mdx:${miniOffsets.get(ship.id)?.dx ?? 0}px;--mdy:${miniOffsets.get(ship.id)?.dy ?? 0}px" role="img" aria-label="${escapeJournal(ship.name)}, ${escapeJournal(ship.faction)}, ${ship.status}${isDrone(ship) ? ', unmanned drone' : ''}${ship.id === view.contextShipId ? ', selected' : ''}${ship.id === game.playerShipId ? ', command ship' : ''}">${ship.status === 'destroyed' ? '<span class="mini-wreck" aria-hidden="true">×</span>' : factionBadgeSvg(ship.faction)}</span>`)
     .join('');
   const frame = minimapWindow(win);
   const viewport = `<span class="mini-view" style="--vx:${frac(frame.x)};--vy:${frac(frame.y)};--vw:${frac(frame.width)};--vh:${frac(frame.height)}"></span>`;
@@ -859,7 +937,7 @@ const renderMinimap = (game, win, isVisible, view = {}) => {
  * another sink.
  */
 const powerBar = (game, actor, view) => {
-  if (!game.reimagined || !actor || game.outcome || isSpectator(game)) return '';
+  if (!game.reimagined || !actor || game.outcome || isSpectator(game) || view.playbackLocked) return '';
   // The budget shown includes any relay-node bonus the Federation holds (round 16).
   const budget = reactorOutput(actor, game);
   const allocation = powerAllocation(game, actor);
@@ -890,7 +968,7 @@ const powerBar = (game, actor, view) => {
  * Federation hulls take theirs from their own menus.
  */
 const stanceBar = (game, actor, view) => {
-  if (!game.reimagined || !actor || game.outcome || isSpectator(game)) return '';
+  if (!game.reimagined || !actor || game.outcome || isSpectator(game) || view.playbackLocked) return '';
   const current = stanceOf(game, actor);
   const locked = game.phase !== 'player' || view.battlePaused ? ' disabled' : '';
   const buttons = STANCES
@@ -910,7 +988,7 @@ const stanceBar = (game, actor, view) => {
  * and outside a Reimagined war.
  */
 const helmBar = (game, actor, view) => {
-  if (!game.reimagined || !actor || game.outcome || isSpectator(game) || !hasArcs(game, actor)) return '';
+  if (!game.reimagined || !actor || game.outcome || isSpectator(game) || view.playbackLocked || !hasArcs(game, actor)) return '';
   const locked = game.phase !== 'player' || view.battlePaused ? ' disabled' : '';
   const heading = Math.round(facingOf(game, actor));
   const focus = arcFocusOf(game, actor);
@@ -943,6 +1021,9 @@ const legendEntry = (swatch, label, content = '') => `<span class="legend-entry"
 const renderMapLegend = (game, shipArt) => {
   const legend = document.querySelector('#map-legend');
   if (!legend) return;
+  const cacheKey = `${Boolean(game.reimagined)}:${shipArt ?? ''}`;
+  if (legendCache.get(legend) === cacheKey && legend.innerHTML) return;
+  legendCache.set(legend, cacheKey);
   // Under sprite art the legend chips mirror what the field actually draws:
   // the wreck, drone, and merchant icons become their sprites, and the bow
   // cue reads as the hull's facing rather than the needle spoke.
@@ -977,7 +1058,7 @@ const renderMapLegend = (game, shipArt) => {
       legendEntry('pip-distress', 'distress call'),
     ] : []),
   ].join('');
-  legend.innerHTML = factions + entries + '<span class="legend-note" id="legend-note"></span><button type="button" class="secondary tiny legend-close-btn" data-legend-close title="Close legend">Close</button>';
+  legend.innerHTML = factions + entries + '<span class="legend-note" id="legend-note"></span><label class="legend-scanlines"><input type="checkbox" id="scanlines-toggle" checked> Scanlines</label><button type="button" class="secondary tiny legend-close-btn" data-legend-close title="Close legend">Close</button>';
   // Set through the element rather than into the markup so the note stays a live
   // node (and the screen-reader/legend tests read it the same way as before).
   document.querySelector('#legend-note').textContent = game.reimagined
@@ -1001,7 +1082,7 @@ export const renderGame = (game, view = {}) => {
   const log = document.querySelector('#log');
 
   document.querySelector('#seed-readout').textContent = `SEED ${game.seed}`;
-  document.querySelector('#turn-readout').textContent = `Stardate ${game.turn}`;
+  document.querySelector('#turn-readout').textContent = `Stardate ${game.realtime ? (simTimeOf(game) + 1).toFixed(1) : game.turn}`;
   // Hull coordinates and ranges are absolute map units; the field is drawn as a
   // percentage of `game.gridSize`, which is wider in a Reimagined war.
   const grid = game.gridSize ?? GRID_SIZE;
@@ -1027,6 +1108,15 @@ export const renderGame = (game, view = {}) => {
     ? (scenarioFor(game).id === 'annihilation' ? 'REIMAGINED WAR' : `REIMAGINED · ${scenarioFor(game).title.toUpperCase()}`)
     : '';
   renderMapLegend(game, view.shipArt);
+  const coords = document.querySelector('#map-coords');
+  if (coords) {
+    coords.hidden = Boolean(game.reimagined);
+    if (!game.reimagined && !coords.innerHTML) {
+      const ticks = [0, 25, 50, 75, 100];
+      coords.innerHTML = ticks.map((v) => `<span class="coord-tick x" style="--p:${v}%">${v}</span>`).join('')
+        + ticks.slice(1).map((v) => `<span class="coord-tick y" style="--p:${v}%">${v}</span>`).join('');
+    }
+  }
 
   const actorActive = Boolean(actor) && actor.status === 'active';
   const mapperRange = actorActive ? sensorRange(game, actor, 'mapper') : Infinity;
@@ -1073,14 +1163,14 @@ export const renderGame = (game, view = {}) => {
   // It is known geography: a feature the mapper can reach at all renders crisp;
   // beyond mapper range it fades to TERRAIN.faintOpacity — you can always route by
   // the field's shape, but the mapper and the sensors sink sharpen the picture.
-  const terrainHtml = (game.terrain ?? []).map((feature) => {
+  const terrainHtml = (game.terrain ?? []).map((feature, index) => {
     const crisp = !actorActive || distance(actor, feature) <= mapperRange + feature.radius;
     const label = feature.type.replace('-', ' ');
     // A held relay node wears its holder's colors as a ring (round 16); ownership
     // is public knowledge — every alliance can see who holds the objectives.
     const holder = feature.type === 'relay' ? game.held?.[feature.id] ?? null : null;
     const title = holder ? `${label} — held by the ${holder}` : label;
-    return `<div class="terrain ${feature.type}${holder ? ` ${holder}` : ''}" style="--x:${pct(feature.x)};--y:${pct(feature.y)};--d:${pct(2 * feature.radius)}%;--o:${crisp ? 1 : TERRAIN.faintOpacity};--edge:${view.terrainBoundaries !== false ? 0.8 : 0.3}" title="${title}" aria-hidden="true">${terrainMaterial(feature, win, game.reimagined && view.terrainArt !== 'simple')}${stormCore(feature)}</div>`;
+    return `<div class="terrain ${feature.type}${holder ? ` ${holder}` : ''}" style="--x:${pct(feature.x)};--y:${pct(feature.y)};--d:${pct(2 * feature.radius)}%;--o:${crisp ? 1 : TERRAIN.faintOpacity};--edge:${view.terrainBoundaries !== false ? 0.8 : 0.3}" title="${escapeJournal(title)}" aria-hidden="true" data-terrain-id="${escapeJournal(feature.id ?? index)}">${terrainMaterial(feature, win, game.reimagined && view.terrainArt !== 'simple')}${stormCore(feature)}</div>`;
   }).join('');
 
   // Stack declutter (play-test retune 27c, widened in the readability pass):
@@ -1110,7 +1200,7 @@ export const renderGame = (game, view = {}) => {
     // Do not replace an unchanged native select during live redraws.
     if (picker.innerHTML !== options) picker.innerHTML = options;
     picker.value = visibleContacts.some((ship) => ship.id === view.contextShipId && ship.status !== 'destroyed') ? view.contextShipId : '';
-    picker.disabled = Boolean(view.battlePaused || game.outcome || isSpectator(game));
+    picker.disabled = Boolean(view.battlePaused || view.playbackLocked || game.outcome || isSpectator(game));
   }
   const focusedShipId = document.activeElement?.matches?.('.ship[data-ship-id]') ? document.activeElement.dataset.shipId : null;
   const stackStyle = (ship) => {
@@ -1135,14 +1225,14 @@ export const renderGame = (game, view = {}) => {
       // Drawn as part of the wreck element so it has no lifetime of its own.
       const debris = view.shipArt === 'sprites' ? debrisBackground(ship) : '';
       const debrisHtml = debris ? `<span class="debris" aria-hidden="true" style="background-image:${debris}"></span>` : '';
-      return `<span class="wreck ${ship.faction}${compact.has(ship.id) ? ' compact-contact' : ''}" data-ship-id="${ship.id}" style="--x:${pct(ship.x)};--y:${pct(ship.y)}${stackStyle(ship)}"${cardReplacesTip(ship) ? '' : ` title="${escapeJournal(ship.name)}: destroyed · ${factionText(ship.faction)}"`} role="img" aria-label="${escapeJournal(ship.name)}, ${factionText(ship.faction)}, destroyed wreck">${wreckMark}${debrisHtml}${game.reimagined && view.shipArt === 'sprites' ? '<span class="contact-glyph" aria-hidden="true">+</span>' : ''}<span class="stack-tether" aria-hidden="true"></span>${factionBadgeHtml(ship.faction, { label: false })}</span>`;
+      return `<span class="wreck ${ship.faction}${compact.has(ship.id) ? ' compact-contact' : ''}" data-ship-id="${ship.id}" style="--x:${pct(ship.x)};--y:${pct(ship.y)}${stackStyle(ship)}"${cardReplacesTip(ship) ? '' : ` title="${escapeJournal(ship.name)}: destroyed · ${factionText(ship.faction)}"`} role="img" aria-label="${escapeJournal(ship.name)}, ${escapeJournal(ship.faction)}, destroyed wreck" data-base-x="${ship.x}" data-base-y="${ship.y}">${wreckMark}${debrisHtml}${game.reimagined && view.shipArt === 'sprites' ? '<span class="contact-glyph" aria-hidden="true">+</span>' : ''}<span class="stack-tether" aria-hidden="true"></span>${factionBadgeHtml(ship.faction, { label: false })}</span>`;
     }
     const threat = threats.has(ship.id) ? ' threat' : '';
     const standing = orderFor(game, ship.id) ?? pendingOrderFor(game, ship.id);
     const duty = standing && standing.type !== 'focus' ? describeOrder(game, standing) : null;
     // A captain's name is intelligence: scanning reveals it, which is how you work
-    // out which hull has sworn to hunt you.
-    const captain = game.reimagined && game.scanned?.[ship.id] ? ship.captain : null;
+    // out which hull has sworn to hunt you. Unmanned drones never carry a captain.
+    const captain = game.reimagined && game.scanned?.[ship.id] && !isDrone(ship) ? ship.captain : null;
     const ace = captain && isAce(ship) ? ' ace' : '';
     // A hull taken as a prize wears a gold pip (round 17), opposite the white
     // under-orders pip; the capture was narrated, so this is public knowledge.
@@ -1152,6 +1242,7 @@ export const renderGame = (game, view = {}) => {
     // stay unique to itself.
     const glyph = isDrone(ship) ? 'D' : ship.name[0];
     const drone = isDrone(ship) ? ' drone' : '';
+    const droneNote = isDrone(ship) ? ' — unmanned drone' : '';
     // Round 33: ships of the line wear Matt's pixel-art sprites in the modern
     // view when the art setting says so; drones, merchants, and the starbase
     // keep their letters until round 34 decides their treatments. The sprite
@@ -1208,7 +1299,7 @@ export const renderGame = (game, view = {}) => {
     const selected = ship.id === view.contextShipId;
     const command = ship.id === game.playerShipId;
     const statusMark = ['vacant', 'surrendered'].includes(ship.status) ? `<span class="ship-state" aria-hidden="true">${ship.status === 'vacant' ? 'V' : 'S'}</span>` : '';
-    return `<button class="ship ${ship.faction} ${ship.status}${threat}${duty ? ' has-order' : ''}${ace}${prize}${drone}${stanceClass}${distressClass}${heldClass}${wearClass}${useSprite ? ' has-sprite' : ''}${selected ? ' selected' : ''}${command ? ' command-ship' : ''}${compact.has(ship.id) ? ' compact-contact' : ''}" style="--x:${pct(ship.x)};--y:${pct(ship.y)}${stackStyle(ship)}${rotStyle}" data-ship-id="${ship.id}"${cardReplacesTip(ship) ? '' : ` title="${escapeJournal(ship.name)}: ${ship.status} · ${factionText(ship.faction)}${captain ? ` — Captain ${escapeJournal(captain)}` : ''}${duty ? ` — ${duty}` : ''}${ship.prize ? ' — prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}"`} aria-label="${escapeJournal(ship.name)}, ${ship.faction}, ${ship.status}${selected ? ', selected' : ''}${command ? ', command ship' : ''}${captain ? `, Captain ${escapeJournal(captain)}` : ''}${duty ? `, orders ${duty}` : ''}${ship.prize ? ', prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}"${view.battlePaused ? ' disabled' : ''}>${headingHtml}${spriteSrc ? `<img class="sprite" src="${spriteSrc}" alt="" aria-hidden="true" draggable="false">` : `<span class="glyph">${glyph}</span>`}${scarHtml}${game.reimagined && useSprite ? `<span class="contact-glyph" aria-hidden="true">${escapeJournal(glyph)}</span>` : ''}<span class="stack-tether" aria-hidden="true"></span>${factionBadgeHtml(ship.faction, { label: false })}${statusMark}${game.reimagined && threat ? '<span class="contact-threat" aria-hidden="true"></span>' : ''}${ship.prize ? '<span class="prize-pip" aria-hidden="true"></span>' : ''}${distress ? '<span class="distress-pip" aria-hidden="true"></span>' : ''}${held ? '<span class="tractor-pip" aria-hidden="true"></span>' : ''}</button>`;
+    return `<button class="ship ${ship.faction} ${ship.status}${threat}${duty ? ' has-order' : ''}${ace}${prize}${drone}${stanceClass}${distressClass}${heldClass}${wearClass}${useSprite ? ' has-sprite' : ''}${selected ? ' selected' : ''}${command ? ' command-ship' : ''}${compact.has(ship.id) ? ' compact-contact' : ''}" style="--x:${pct(ship.x)};--y:${pct(ship.y)}${stackStyle(ship)}${rotStyle}" data-ship-id="${ship.id}"${cardReplacesTip(ship) ? '' : ` title="${escapeJournal(ship.name)}: ${ship.status} · ${factionText(ship.faction)}${droneNote}${captain ? ` — Captain ${escapeJournal(captain)}` : ''}${duty ? ` — ${escapeJournal(duty)}` : ''}${ship.prize ? ' — prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}"`} aria-label="${escapeJournal(ship.name)}, ${escapeJournal(ship.faction)}, ${ship.status}${isDrone(ship) ? ', unmanned drone' : ''}${selected ? ', selected' : ''}${command ? ', command ship' : ''}${captain ? `, Captain ${escapeJournal(captain)}` : ''}${duty ? `, orders ${escapeJournal(duty)}` : ''}${ship.prize ? ', prize of war' : ''}${stanceNote}${headingNote}${scarText}${distressNote}${heldNote}" data-base-x="${ship.x}" data-base-y="${ship.y}"${view.battlePaused || view.playbackLocked ? ' disabled' : ''}>${headingHtml}${spriteSrc ? `<img class="sprite" src="${spriteSrc}" alt="" aria-hidden="true" draggable="false">` : `<span class="glyph">${escapeJournal(glyph)}</span>`}${scarHtml}${game.reimagined && useSprite ? `<span class="contact-glyph" aria-hidden="true">${escapeJournal(glyph)}</span>` : ''}<span class="stack-tether" aria-hidden="true"></span>${factionBadgeHtml(ship.faction, { label: false })}${statusMark}${game.reimagined && threat ? '<span class="contact-threat" aria-hidden="true"></span>' : ''}${ship.prize ? '<span class="prize-pip" aria-hidden="true"></span>' : ''}${distress ? '<span class="distress-pip" aria-hidden="true"></span>' : ''}${held ? '<span class="tractor-pip" aria-hidden="true"></span>' : ''}</button>`;
   }).join('');
   // Tractor lock lines (Matt's call, 2026-09-25): the beam is physical. A held
   // hull you can see draws its lock back to the source even when a nebula hides
@@ -1228,7 +1319,7 @@ export const renderGame = (game, view = {}) => {
   // Warheads in flight (round 32): ballistic photon and spread runs draw as hot
   // dots on the field — the state is the timeline, and the frame loop rides them
   // between renders, so a salvo is something you can see coming and burn out of.
-  const warheadHtml = (game.ordnance ?? []).map((warhead) => `<span class="warhead ${warhead.kind}" data-ordnance-id="${warhead.id}" style="--x:${pct(warhead.x)};--y:${pct(warhead.y)}" aria-hidden="true"></span>`).join('');
+  const warheadHtml = (game.ordnance ?? []).map((warhead) => `<span class="warhead ${warhead.kind}" data-ordnance-id="${warhead.id}" data-base-x="${warhead.x}" data-base-y="${warhead.y}" style="--x:${pct(warhead.x)};--y:${pct(warhead.y)}" aria-hidden="true"></span>`).join('');
   map.innerHTML = terrainHtml + ringHtml + lockHtml + shipHtml + warheadHtml;
   // Slide and scale the world layer so the camera window fills the viewport. The
   // test stub has no `style`, so guard it; the projection is identity at zoom 1.
@@ -1253,7 +1344,7 @@ export const renderGame = (game, view = {}) => {
   // gone whenever that hull is gone, hidden by fog, or the war is not taking orders.
   const contextShip = view.contextShipId ? getShip(game, view.contextShipId) : null;
   const menuShip = contextShip && contextShip.status !== 'destroyed' && isVisible(contextShip)
-    && !game.outcome && !isSpectator(game) && !view.battlePaused
+    && !game.outcome && !isSpectator(game) && !view.battlePaused && !view.playbackLocked
     ? contextShip
     : null;
   const menu = document.querySelector('#ship-menu');
@@ -1283,14 +1374,24 @@ export const renderGame = (game, view = {}) => {
   const availableCommands = commandList(game, actor);
   const primary = new Set(['move', 'phasers', 'photons', 'spread', 'ion', 'pass', 'autopilot']);
   const button = ([type, label, key]) => {
+    const immobileRefusal = ['move', 'disengage', 'hyperspace'].includes(type) && isImmovable(actor);
     const result = targetedCommands.has(type) || (towPair && ['autopilot', 'hyperspace', 'disengage'].includes(type)) ? actionAvailability(game, { type }) : null;
-    const reason = view.battlePaused ? 'Resolving orders — command unavailable.' : isSpectator(game) ? 'Observing — command unavailable.' : result && !result.available && !result.requiresTarget ? result.reasonCode === 'tow-attached' ? 'Release tow first.' : result.reason : '';
-    const disabled = game.phase !== 'player' || game.outcome || isSpectator(game) || view.battlePaused || Boolean(reason);
+    const reason = view.battlePaused
+      ? 'Resolving orders — command unavailable.'
+      : (isSpectator(game) || view.playbackLocked)
+        ? ''
+        : immobileRefusal
+          ? `${actor.name} is an immobile starbase.`
+          : result && !result.available && !result.requiresTarget
+            ? (result.reasonCode === 'tow-attached' ? 'Release tow first.' : result.reason)
+            : '';
+    const disabled = game.phase !== 'player' || game.outcome || isSpectator(game) || view.battlePaused || view.playbackLocked || Boolean(reason);
     const id = `command-${type}-reason`;
-    return `<div class="command-control" data-console-key="command-${type}"><button data-command="${type}" ${disabled ? 'disabled' : ''}${result ? ` aria-describedby="${id}"` : ''}>${game.realtime && type === 'pass' ? 'Hold position' : game.realtime && type === 'autopilot' ? 'Automatic conn' : label}<kbd>${key}</kbd></button>${result ? `<span id="${id}" class="action-explanation"${reason ? '' : ' hidden'}>${escapeJournal(reason)}</span>` : ''}</div>`;
+    const described = Boolean(result || immobileRefusal);
+    return `<div class="command-control" data-console-key="command-${type}"><button data-command="${type}" ${disabled ? 'disabled' : ''}${described ? ` aria-describedby="${id}"` : ''}>${game.realtime && type === 'pass' ? 'Hold position' : game.realtime && type === 'autopilot' ? 'Automatic conn' : label}<kbd>${key}</kbd></button>${described ? `<span id="${id}" class="action-explanation"${reason ? '' : ' hidden'}>${escapeJournal(reason)}</span>` : ''}</div>`;
   };
   const gridOf = (list) => `<div class="command-grid">${list.map(button).join('')}</div>`;
-  const releaseReady = actionAvailability(game, { type: 'tow-release' }).available && !view.battlePaused;
+  const releaseReady = actionAvailability(game, { type: 'tow-release' }).available && !view.battlePaused && !view.playbackLocked;
   const towStatus = towPair ? `<div class="maintained-tow-status" data-console-key="tow-status"><div class="tow-status-heading"><b>Towing ${escapeJournal(towPair.target.name)}</b><button data-command="tow-release"${releaseReady ? '' : ' disabled'}>Release tow</button></div>
     <p>Speed ${Number(movementCapacity(game, actor).toFixed(1))} units/stardate · separation ${Number(distance(towPair.tug, towPair.target).toFixed(1))}. Move normally to carry both ships. ${isOperation(game) ? 'Enter the beacon with either ship to evacuate together. Keep the tow attached.' : 'Release for dockyard repairs.'}</p>
     <p id="tow-move-preview" class="dialog-note">Hover over the map or use Engines to preview both destinations.</p>
@@ -1299,14 +1400,17 @@ export const renderGame = (game, view = {}) => {
   updateConsole(consoleRoot, `
     <div class="panel-title" data-console-key="title"><span>Command console</span><span class="panel-meta"><span class="alert-${condition.toLowerCase()}">Condition: ${condition}</span><button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="console" title="Hide Command console (])">Hide</button></span></div>
     <div class="status" data-console-key="status">
-      <div class="status-row command-identity"><span>Command</span><b>${actor.name} ${factionBadgeHtml(actor.faction)}</b></div>
+      <div class="status-row command-identity"><span>Command</span><b>${escapeJournal(actor.name)} ${factionBadgeHtml(actor.faction)}</b></div>
       <div class="status-row"><span>Location</span><b>${coordOf(actor)}</b></div>
       <div class="status-row"><span>Shields</span><b>${actor.shields}</b></div>
       <div class="status-row"><span>Crew</span><b>${actor.crew}</b></div>
-      <div class="status-row"><span>Status</span><b>${actor.status}</b></div>
-      ${heldByName ? `<div class="status-row"><span>Tractor lock</span><b class="held-now">held by ${heldByName}</b></div>` : ''}
+      <div class="status-row"><span>Status</span><b>${escapeJournal(actor.status)}</b></div>
+      ${heldByName ? `<div class="status-row"><span>Tractor lock</span><b class="held-now">held by ${escapeJournal(heldByName)}</b></div>` : ''}
     </div>
     <p id="command-readiness" class="console-readiness">${commandReadiness(game, view)}</p>
+    ${isSpectator(game) && !game.outcome && !view.playbackLocked
+      ? '<div class="spectator-actions" data-console-key="spectator-actions"><button type="button" id="skip-war-end" data-spectator-action="skip-end" class="secondary tiny">Skip to war end</button></div>'
+      : ''}
     <div class="console-primary" data-console-key="primary" role="group" aria-label="Movement and weapons">${gridOf(availableCommands.filter(([type]) => primary.has(type)))}</div>
     <div class="console-secondary" data-console-key="secondary" role="region" aria-label="Additional command controls" tabindex="0">
       ${towStatus}
@@ -1320,14 +1424,14 @@ export const renderGame = (game, view = {}) => {
       ? '<p class="console-note">Federation command is lost. The remaining alliances fight on, and you watch the war from here.</p>'
       : ''}
     ${view.precision && (view.precision.power !== 100 || view.precision.focus)
-      ? `<p class="console-note">Phasers set to ${view.precision.power}% power${view.precision.focus ? `, called to ${view.precision.focus}` : ''}.</p>`
+      ? `<p class="console-note">Phasers set to ${view.precision.power}% power${view.precision.focus ? `, called to ${escapeJournal(view.precision.focus)}` : ''}.</p>`
       : ''}`);
 
   const activeReport = view.report ?? {
     title: scenarioFor(game).title,
     lines: [scenarioFor(game).brief, ...scenarioProgress(game)],
   };
-  updateScrolledContent(report, `<div class="report-head"><h2>${activeReport.title}</h2><button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="report" title="Hide Mission status report (M)">Hide</button></div><ul>${activeReport.lines.map((line) => `<li>${line}</li>`).join('')}</ul>`);
+  updateScrolledContent(report, `<div class="report-head"><h2>${escapeJournal(activeReport.title)}</h2><button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="report" title="Hide Mission status report (M)">Hide</button></div><ul>${activeReport.lines.map((line) => `<li>${escapeJournal(line)}</li>`).join('')}</ul>`);
 
   const entries = view.entries?.length
     ? view.entries
@@ -1336,7 +1440,10 @@ export const renderGame = (game, view = {}) => {
   const narrated = abbreviateNarrative(entries, integrity, actor.name);
   const commandHistory = document.querySelector('#command-history');
   const commandLog = document.querySelector('#command-log');
-  const journalAnnouncement = renderBattleJournal(view.journal);
+  const journalAnnouncement = renderBattleJournal(
+    view.playbackLocked ? null : view.journal,
+    { keepCommandLog: Boolean(!view.playbackLocked && view.commandHistory?.length) },
+  );
   const historical = document.querySelector('#journal-history-status');
   if (historical) historical.hidden = !view.journalHistorical;
   const playback = document.querySelector('#terminal-playback');
@@ -1349,11 +1456,11 @@ export const renderGame = (game, view = {}) => {
   if (finish) finish.disabled = !view.playbackActive;
   const preference = document.querySelector('#playback-mode');
   if (preference) preference.disabled = Boolean(view.playbackLocked);
-  if (!view.journal && commandHistory && commandLog) {
+  if ((!view.journal || view.playbackLocked) && commandHistory && commandLog) {
     commandHistory.hidden = !view.commandHistory?.length;
     updateScrolledContent(commandLog, commandHistoryHtml(view.commandHistory));
   }
-  updateScrolledContent(log, (view.terminalGroup ? '' : terminalNarrative(view.terminalEvent)) + narrated.slice().reverse().map((entry) => `<li>${entry}</li>`).join(''));
+  updateScrolledContent(log, (view.terminalGroup ? '' : terminalNarrative(view.terminalEvent)) + narrated.slice().reverse().map((entry) => `<li>${escapeJournal(entry)}</li>`).join(''));
   document.querySelector('#log-meta').textContent = integrity >= 1
     ? 'Newest first'
     : `Newest first · radio at ${Math.round(integrity * 100)}%, traffic abbreviated`;
@@ -1383,8 +1490,8 @@ export const renderGame = (game, view = {}) => {
   }
 
   if (game.outcome) {
-    const section = (part) => `<h2>${part.title}</h2><ul>${part.lines.map((line) => `<li>${line}</li>`).join('')}</ul>`;
-    report.innerHTML = `<div class="report-head"><h2>${game.operation ? 'Operation concluded' : 'War concluded'}</h2><button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="report" title="Hide Mission status report (M)">Hide</button></div><ul><li>${game.outcome.message ?? game.outcome.kind.replace('-', ' ')}</li></ul>`
+    const section = (part) => `<h2>${escapeJournal(part.title)}</h2><ul>${part.lines.map((line) => `<li>${escapeJournal(line)}</li>`).join('')}</ul>`;
+    report.innerHTML = `<div class="report-head"><h2>${game.operation ? 'Operation concluded' : 'War concluded'}</h2><button class="secondary tiny panel-hide-btn" type="button" data-panel-toggle="report" title="Hide Mission status report (M)">Hide</button></div><ul><li>${escapeJournal(game.outcome.message ?? game.outcome.kind.replace('-', ' '))}</li></ul>`
       + section(reportFor(game, 'battle-report'))
       + section(reportFor(game, 'rollcall'))
       + `<ul><li>Begin a new war to continue.</li></ul>`;
@@ -1526,10 +1633,10 @@ export const reportFor = (game, type) => {
         ...towActors.map((actor) => `Direct tow collision credit: ${actor.captain ? `Captain ${actor.captain} of the ${actor.name}` : actor.name}, ${towKills(actor)} enemy hull${towKills(actor) === 1 ? '' : 's'} destroyed.`),
         ownTowKills ? `Your direct tow collision kills across command ships: ${ownTowKills}.` : null,
         towCredits.length ? 'Tow collision credit is included in this report; ace and vendetta tallies count weapon kills.' : null,
-        punished?.shotsTaken ? `Heaviest punishment taken: ${punished.name} absorbed ${punished.shotsTaken} volleys.` : null,
+        punished?.shotsTaken ? `Heaviest punishment taken: ${punished.name} absorbed ${punished.shotsTaken} volley${punished.shotsTaken === 1 ? '' : 's'}.` : null,
         clumsy?.collisions ? `Most collisions: ${clumsy.name} with ${clumsy.collisions}.` : null,
         command
-          ? `Your record, ${commandCaptain ? `Captain ${commandCaptain} of the ${command.name}` : command.name}: ${creditedKills(command)} kills${towKills(command) ? ` (${towKills(command)} from direct tow collisions)` : ''} from ${command.shotsFired} volleys fired, ${command.shotsTaken} absorbed.`
+          ? `Your record, ${commandCaptain ? `Captain ${commandCaptain} of the ${command.name}` : command.name}: ${creditedKills(command)} kill${creditedKills(command) === 1 ? '' : 's'}${towKills(command) ? ` (${towKills(command)} from direct tow collisions)` : ''} from ${command.shotsFired} volley${command.shotsFired === 1 ? '' : 's'} fired, ${command.shotsTaken} absorbed.`
           : null,
       ].filter(Boolean),
     };

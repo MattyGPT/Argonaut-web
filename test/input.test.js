@@ -599,3 +599,88 @@ test('Hold Xanadu requires its base and an unknown ruleset falls back to Classic
   assert.equal(normalizeNewGameOptions({ ruleset: 'retired', realtime: true }).reimagined, false);
   assert.equal(normalizeNewGameOptions({ ruleset: 'reimagined', scenario: 'invalid' }).scenario, 'annihilation');
 });
+
+test('modifier chords and hidden game root (sector mode) skip gameplay keybindings', () => {
+  const seen = [];
+  const root = { hidden: false, addEventListener() {} };
+  openDialog = null;
+  openMenu = null;
+  document.activeElement = null;
+  bindInput(root, (action) => seen.push(action));
+  keyHandler({ key: 'r', ctrlKey: true, target: {}, preventDefault() {} });
+  keyHandler({ key: 'p', metaKey: true, target: {}, preventDefault() {} });
+  keyHandler({ key: '1', altKey: true, target: {}, preventDefault() {} });
+  assert.deepEqual(seen, [], 'browser modifier shortcuts are never intercepted');
+
+  root.hidden = true;
+  keyHandler({ key: 'p', target: {}, preventDefault() {} });
+  keyHandler({ key: 'Escape', target: {}, preventDefault() {} });
+  assert.deepEqual(seen, [], 'hidden game root (sector screen) ignores tactical hotkeys');
+});
+
+test('Escape closes legend and focus mode in layers before resigning', () => {
+  const seen = [];
+  const root = { hidden: false, addEventListener() {} };
+  openDialog = null;
+  openMenu = null;
+  document.activeElement = null;
+  bindInput(root, (action) => seen.push(action));
+  const previousBody = document.body;
+  const classes = new Set(['legend-open', 'focus-mode']);
+  document.body = { classList: { contains: (name) => classes.has(name) } };
+  const target = { matches: () => false };
+  try {
+    keyHandler({ key: 'Escape', target, preventDefault() {} });
+    assert.deepEqual(seen, [{ type: 'legend-close' }]);
+    classes.delete('legend-open');
+    keyHandler({ key: 'Escape', target, preventDefault() {} });
+    assert.deepEqual(seen, [{ type: 'legend-close' }, { type: 'focus-exit' }]);
+    classes.delete('focus-mode');
+    keyHandler({ key: 'Escape', target, preventDefault() {} });
+    assert.deepEqual(seen, [{ type: 'legend-close' }, { type: 'focus-exit' }, { type: 'resign' }]);
+  } finally {
+    document.body = previousBody;
+  }
+});
+
+test('precision phaser target prompt repopulates called systems when switching targets', async () => {
+  element('#target-select').value = 'axis-flagship';
+  const systemsByShip = {
+    'axis-flagship': ['engines', 'phasers', 'ion'],
+    'bloc-flagship': ['engines', 'bays'],
+  };
+  const pending = promptForTarget('Phasers target', FLEET, {
+    defaultId: 'axis-flagship',
+    precision: {
+      systemsForTarget: (id) => systemsByShip[id] ?? ['engines'],
+      systems: ['engines'],
+      power: 100,
+      focus: null,
+      nominal: 30,
+    },
+  });
+  assert.match(element('#focus-select').innerHTML, /value="ion"/);
+  assert.doesNotMatch(element('#focus-select').innerHTML, /value="bays"/);
+  element('#target-select').value = 'bloc-flagship';
+  element('#target-select').onchange();
+  assert.match(element('#focus-select').innerHTML, /value="bays"/);
+  assert.doesNotMatch(element('#focus-select').innerHTML, /value="ion"/);
+  submit('#target-form', 'cancel');
+  element('#target-dialog').onclose();
+  assert.equal(await pending, null);
+});
+
+test('coordinate prompt clears stale inputs when clear option is set and on close', async () => {
+  element('#first-coordinate').value = '12';
+  element('#second-coordinate').value = '-9';
+  const pending = promptForCoordinates('Engine maneuver', ['Δ X', 'Δ Y'], { clear: true });
+  assert.equal(element('#first-coordinate').value, '');
+  assert.equal(element('#second-coordinate').value, '');
+  element('#first-coordinate').value = '4';
+  element('#second-coordinate').value = '3';
+  submit('#coordinate-form', 'confirm');
+  element('#coordinate-dialog').onclose();
+  assert.deepEqual(await pending, [4, 3]);
+  assert.equal(element('#first-coordinate').value, '');
+  assert.equal(element('#second-coordinate').value, '');
+});

@@ -12,9 +12,9 @@
 import { ACE_KILLS, SECTOR } from '../game/constants.js';
 import { atDockyard, campaignReport, dockyardOffers, engageableHere, linksFrom, nodeById } from '../game/campaign.js';
 import { factionBadgeHtml, factionBadgeSvg, factionText } from './faction-identity.js';
+import { escapeHtml as escape } from './html.js';
 import { campaignMemorial, latestEngagement, serviceRecordFor } from '../game/service-records.js';
 
-const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const serviceAnchor = (id) => `service-${encodeURIComponent(id)}`;
 const debriefAnchor = (id) => `debrief-${encodeURIComponent(id)}`;
 const presentedEngagement = (campaign) => latestEngagement(campaign, { scope: 'fleet' }) ?? latestEngagement(campaign);
@@ -138,16 +138,19 @@ export const sectorSvg = (campaign, { selectedId = null } = {}) => {
     if (adjacent.has(node.id)) classes.push('reachable');
     if (node.id === selectedId) classes.push('selected');
     const radius = nodeRadius(node);
+    const hit = `<circle class="sector-hit" r="${Math.max(22, radius + 12)}"></circle>`;
     const shape = node.type === 'home'
       ? `<circle r="${radius}"></circle><circle class="core" r="${radius - 6}"></circle>`
       : node.type === 'objective'
         ? `<rect x="-${radius - 2}" y="-${radius - 2}" width="${2 * (radius - 2)}" height="${2 * (radius - 2)}" transform="rotate(45)"></rect>`
         : `<circle r="${radius}"${node.type === 'empty' ? ' class="hollow"' : ''}></circle>`;
     const held = node.owner ? (node.owner === 'Federation' ? 'Federation-held' : `held by ${node.owner}`) : 'unclaimed';
-    const title = `<title>${node.name} — ${TYPE_LABELS[node.type]}, ${held}${node.budget ? `, garrison budget ${node.budget}` : ''}</title>`;
+    const safeName = escape(node.name);
+    const safeId = escape(node.id);
+    const title = `<title>${safeName} — ${TYPE_LABELS[node.type]}, ${escape(held)}${node.budget ? `, garrison budget ${node.budget}` : ''}</title>`;
     const fleet = node.id === current ? `<circle class="fleet-marker" r="${radius + 6}"></circle>` : '';
     const badge = `<g class="sector-allegiance" transform="translate(${-radius - 16},-6)">${factionBadgeSvg(node.owner ?? 'Unowned')}</g>`;
-    return `<g class="${classes.join(' ')}" data-node="${node.id}" transform="translate(${x},${y})" role="button" tabindex="0" aria-label="${node.name}, ${TYPE_LABELS[node.type]}, ${held}, ${factionText(node.owner ?? 'Unowned')}">${title}${fleet}${shape}${badge}<text class="sector-label" y="${radius + 16}">${node.name}</text></g>`;
+    return `<g class="${classes.join(' ')}" data-node="${safeId}" transform="translate(${x},${y})" role="button" tabindex="0" aria-label="${safeName}, ${TYPE_LABELS[node.type]}, ${escape(held)}, ${escape(factionText(node.owner ?? 'Unowned'))}">${title}${hit}${fleet}${shape}${badge}<text class="sector-label" y="${radius + 16}">${safeName}</text></g>`;
   });
   return `<svg viewBox="0 0 ${view.width} ${view.height}" role="group" aria-label="Sector systems and routes">${links.join('')}${glyphs.join('')}</svg>`;
 };
@@ -175,22 +178,22 @@ export const sectorSideHtml = (campaign, selectedId = null) => {
   const adjacent = linksFrom(campaign.sector, campaign.currentNode).includes(node.id);
   const active = campaign.status === 'active';
   const lines = [
-    `<div class="panel-title"><span>${node.name}</span><span class="panel-meta">${TYPE_LABELS[node.type]}</span></div>`,
+    `<div class="panel-title"><span>${escape(node.name)}</span><span class="panel-meta">${TYPE_LABELS[node.type]}</span></div>`,
     `<p class="menu-sub">Column ${node.column + 1} of ${SECTOR.columns} · held by ${factionBadgeHtml(node.owner ?? 'Unowned')}${!node.owner ? ' (unclaimed)' : ''}${node.budget ? ` · garrison budget ${node.budget}` : ''}${here ? ' · <b>your fleet is here</b>' : ''}</p>`,
   ];
   if (campaign.status !== 'active') {
-    lines.push(`<p class="sector-banner ${campaign.status}">${campaign.status === 'victory' ? 'The sector is yours — the enemy home has fallen.' : 'The fleet is lost — the campaign is over.'}</p>`);
+    lines.push(`<p class="sector-banner ${escape(campaign.status)}">${campaign.status === 'victory' ? 'The sector is yours — the enemy home has fallen.' : 'The fleet is lost — the campaign is over.'}</p>`);
   }
   if (campaign.threat) {
     const target = nodeById(campaign.sector, campaign.threat.nodeId);
-    lines.push(`<p class="sector-banner threat">${factionBadgeHtml(campaign.threat.attacker)} raid ${target?.name ?? campaign.threat.nodeId} — resolve the defense before travelling.</p>`);
+    lines.push(`<p class="sector-banner threat">${factionBadgeHtml(campaign.threat.attacker)} raid ${escape(target?.name ?? campaign.threat.nodeId)} — resolve the defense before travelling.</p>`);
   }
   const buttons = [];
   if (!campaign.battle && presentedEngagement(campaign)) lines.push(engagementDebriefHtml(campaign, presentedEngagement(campaign), { open: true }));
-  if (adjacent && active && !campaign.threat) buttons.push(`<button type="button" class="secondary tiny" data-sector-action="travel" data-node="${node.id}">Travel here</button>`);
+  if (adjacent && active && !campaign.threat) buttons.push(`<button type="button" class="secondary tiny" data-sector-action="travel" data-node="${escape(node.id)}">Travel here</button>`);
   if (here && active && engageableHere(campaign)) {
-    buttons.push(`<button type="button" class="tiny" data-sector-action="engage" data-node="${node.id}">Engage</button>`);
-    buttons.push(`<button type="button" class="secondary tiny" data-sector-action="auto" data-node="${node.id}">Auto-resolve</button>`);
+    buttons.push(`<button type="button" class="tiny" data-sector-action="engage" data-node="${escape(node.id)}">Engage</button>`);
+    buttons.push(`<button type="button" class="secondary tiny" data-sector-action="auto" data-node="${escape(node.id)}">Auto-resolve</button>`);
   }
   if (buttons.length) lines.push(`<div class="sector-actions">${buttons.join('')}</div>`);
   // The between-battles dockyard (round 27a): only where the fleet stands on
@@ -201,7 +204,7 @@ export const sectorSideHtml = (campaign, selectedId = null) => {
     const offers = dockyardOffers(campaign);
     lines.push(`<details class="campaign-dockyard" id="sector-dockyard"><summary>Dockyard offers · ${campaign.credits} credits to spend</summary>`);
     lines.push(offers.length
-      ? `<div class="sector-actions dockyard">${offers.map((offer) => `<button type="button" class="secondary tiny" data-sector-action="buy" data-offer="${offer.id}"${offer.cost > campaign.credits ? ' disabled' : ''} title="${offer.cost} credits">${offer.label} · ${offer.cost} cr</button>`).join('')}</div>`
+      ? `<div class="sector-actions dockyard">${offers.map((offer) => `<button type="button" class="secondary tiny" data-sector-action="buy" data-offer="${escape(offer.id)}"${offer.cost > campaign.credits ? ' disabled' : ''} title="${offer.cost} credits">${escape(offer.label)} · ${offer.cost} cr</button>`).join('')}</div>`
       : '<p class="menu-sub">The fleet is in perfect order — nothing to buy.</p>');
     lines.push('</details>');
   }
@@ -236,7 +239,7 @@ export const sectorReportHtml = (campaign) => {
 
 /** The campaign log: one line per resolved battle, oldest first (the save's summaries). */
 export const sectorResultsHtml = (campaign) => (campaign.results.length
-  ? campaign.results.map((result) => `<li class="result-${result.outcome}"><b>${result.name}</b> — ${result.outcome} <i>(${result.kind}, ${result.stardates} stardate${result.stardates === 1 ? '' : 's'}, ${result.hulls} hulls carried out${result.prizes ? `, ${result.prizes} prizes` : ''}${result.bounty ? `, ${result.bounty} cr bounty` : ''})</i></li>`).join('')
+  ? campaign.results.map((result) => `<li class="result-${escape(result.outcome)}"><b>${escape(result.name)}</b> — ${escape(result.outcome)} <i>(${escape(result.kind)}, ${result.stardates} stardate${result.stardates === 1 ? '' : 's'}, ${result.hulls} hull${result.hulls === 1 ? '' : 's'} carried out${result.prizes ? `, ${result.prizes} prize${result.prizes === 1 ? '' : 's'}` : ''}${result.bounty ? `, ${result.bounty} cr bounty` : ''})</i></li>`).join('')
   : '<li class="menu-sub">No battles fought yet.</li>');
 
 /** Paints the sector screen. The only document-touching export, mirroring `renderGame`. */
@@ -248,7 +251,12 @@ export const renderSectorScreen = (campaign, { selectedId = null } = {}) => {
   const meta = document.querySelector('#sector-meta');
   if (meta) meta.textContent = `Seed ${campaign.seed} · turn ${campaign.turn} · credits ${campaign.credits} · ${campaign.fleet.length} hulls`;
   const map = document.querySelector('#sector-map');
-  if (map) map.innerHTML = sectorSvg(campaign, { selectedId });
+  if (map) {
+    const focused = document.activeElement;
+    const focusedNode = map.contains?.(focused) ? focused?.closest?.('[data-node]')?.dataset?.node ?? null : null;
+    map.innerHTML = sectorSvg(campaign, { selectedId });
+    if (focusedNode) map.querySelector?.(`[data-node="${focusedNode}"]`)?.focus?.({ preventScroll: true });
+  }
   const side = document.querySelector('#sector-side');
   if (side) {
     // Native inspection is read-only. Keep the reader's place across a repaint.

@@ -16,13 +16,36 @@ try {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  // Drive the app's own game and journal state so its ResizeObserver always
+  // redraws this fixture rather than replacing it with an empty default war.
+  await page.route('**/app.js', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: `${await response.text()}
+        window.__journalHarness = {
+          install: (nextGame, nextJournal) => {
+            campaign = null;
+            game = nextGame;
+            view = { ...view, journal: nextJournal, entries: [], commandHistory: [], camera: null };
+            refresh({ persist: false });
+          },
+          render: (nextGame, nextJournal) => {
+            game = nextGame;
+            view = { ...view, journal: nextJournal };
+            redraw();
+          },
+        };
+      `,
+    });
+  });
   await page.goto(process.env.GAME_URL || 'http://localhost:8080');
   const fixture = async () => page.evaluate(async () => {
     const { createGame } = await import('/game/state.js');
+    const { enableBattleRecords } = await import('/game/battle-records.js');
     const { createJournal } = await import('/ui/battle-journal.js');
-    const { renderGame } = await import('/ui/render.js');
-    const game = createGame({ seed: 'journal-browser', reimagined: true });
-    const journal = createJournal('browser-journal');
+    const game = enableBattleRecords(createGame({ seed: 'journal-browser', reimagined: true }));
+    const journal = createJournal(game.battleRecordState.battleId);
     const add = (event) => {
       const sequence = journal.nextSequence++;
       journal.events.push({ battleId: journal.battleId, eventId: `${journal.battleId}:e${sequence}`, sequence, simTime: sequence / 10, source: 'manual', detail: 'confirmed', result: 'accepted', own: event.group === 'your-ship', ...event });
@@ -33,20 +56,33 @@ try {
     journal.pending['photon-1'] = { actionId: 'pending-shot', own: true };
     for (let i = 0; i < 180; i++) add({ kind: 'action', group: 'fleet-traffic', command: 'move', actionId: `fleet-${i}`, actor: { name: `Fleet hull ${i}` } });
     add({ kind: 'surrender', group: 'battle-developments', target: { name: 'Firebreather' }, result: 'surrendered' });
-    window.journalFixture = { game, journal, add, render: () => renderGame(game, { journal: { ...journal, events: [...journal.events], pending: { ...journal.pending } }, shipArt: 'sprites' }) };
-    window.journalFixture.render();
+    const snapshot = () => ({ ...journal, events: [...journal.events], pending: { ...journal.pending } });
+    window.journalFixture = { game, journal, add, render: () => window.__journalHarness.render(game, snapshot()) };
+    window.__journalHarness.install(game, snapshot());
   });
   for (const [width, height] of [[1366, 768], [1600, 1000]]) {
     await page.setViewportSize({ width, height });
     await fixture();
     const geometry = await page.evaluate(() => {
       const rect = (node) => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
-      return { own: rect(document.querySelector('#command-log li')), controls: [...document.querySelectorAll('.console-primary button')].map(rect), map: rect(document.querySelector('#map')), pageHeight: document.documentElement.scrollHeight, fleetCollapsed: !document.querySelector('#fleet-traffic').open, commands: document.querySelectorAll('#command-log > li').length };
+      return {
+        own: rect(document.querySelector('#command-log li')),
+        controls: [...document.querySelectorAll('.console-primary button')].map(rect),
+        map: rect(document.querySelector('#map')),
+        pageHeight: document.documentElement.scrollHeight,
+        rootHeight: document.querySelector('#game-root').getBoundingClientRect().height,
+        rootMin: parseFloat(getComputedStyle(document.querySelector('#game-root')).minHeight) || 0,
+        fleetCollapsed: !document.querySelector('#fleet-traffic').open,
+        commands: document.querySelectorAll('#command-log > li').length,
+      };
     });
     assert.equal(geometry.commands, 12);
     assert.ok(geometry.fleetCollapsed, 'fleet traffic starts collapsed');
     for (const r of [geometry.own, geometry.map, ...geometry.controls]) assert.ok(r.left >= 0 && r.right <= width + 1 && r.top >= 0 && r.bottom <= height + 1, `journal/console outside ${width}x${height}: ${JSON.stringify(r)}`);
-    assert.ok(geometry.pageHeight <= height + 1, 'desktop uses bounded readers without whole-page scrolling');
+    // Match check-combat-console.mjs: Reimagined enforces min-height:760px on
+    // #game-root so the isotropic tactical field refuses to squash on 768px screens.
+    const scrollBudget = Math.max(height, geometry.rootMin + (geometry.pageHeight - geometry.rootHeight));
+    assert.ok(geometry.pageHeight <= scrollBudget + 1, `desktop uses bounded readers without accidental overflow (${geometry.pageHeight} > ${scrollBudget})`);
     if (output) await page.screenshot({ path: resolve(output, `journal-${width}x${height}.png`) });
     results.push({ width, height, ...geometry });
   }

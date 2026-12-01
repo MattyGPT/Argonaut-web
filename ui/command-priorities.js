@@ -1,10 +1,10 @@
 import { RANGES } from '../game/constants.js';
 import { distance, getShip, inRadioContact, isActive, isTractorHeld, nebulaHides, powerEffect, sensorRange, systemUnits } from '../game/state.js';
 import { isOperation, operationExtraction, operationFieldFleet } from '../game/operations.js';
+import { simTimeOf } from '../game/realtime.js';
 import { scenarioFor } from '../game/scenarios.js';
 import { practiceProgress } from '../game/practice.js';
-
-const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+import { escapeHtml as escape } from './html.js';
 export const commandVisible = (game, ship) => {
   const actor = getShip(game, game.playerShipId);
   return Boolean(isActive(actor) && ship && (ship.id === actor.id
@@ -67,7 +67,7 @@ export const commandPriorities = (game) => {
   if (practice) objective = `${practice.title}: ${practice.objective}`;
   else if (op) objective = op.result ? (op.result.primary === 'success' ? 'Sentinel recovered. Review returned, abandoned and lost hulls in the debrief.' : 'Rescue unsuccessful. Review the debrief before retrying.')
     : `${op.primary === 'secured' ? 'Sentinel is safe; evacuate the remaining fleet.' : op.primary === 'pending' ? 'Recover Sentinel; Wayfarer is optional.' : 'Sentinel cannot be recovered; evacuate survivors.'} Beacon ${op.exit.x}, ${op.exit.y}. Elapsed ${op.elapsed} · on-time target ${op.deadline} · final evacuation ${op.withdrawalDeadline}.`;
-  else if (scenario.id === 'defend-xanadu') objective = `Keep Xanadu standing through stardate ${scenario.stardates}. Current stardate ${game.turn}.`;
+  else if (scenario.id === 'defend-xanadu') objective = `Keep Xanadu standing through stardate ${scenario.stardates}. Current stardate ${game.realtime ? (simTimeOf(game) + 1).toFixed(1) : game.turn}.`;
   else if (scenario.id === 'hunt-the-vendetta') {
     const target = getShip(game, game.objectiveShipId);
     objective = target && game.scanned?.[target.id] ? `Hunter identified: ${target.name}. End that hull to complete the hunt.` : 'Scan enemy captains to identify your hunter before ending that hull.';

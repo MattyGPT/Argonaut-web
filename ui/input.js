@@ -1,6 +1,7 @@
 import { GRID_SIZE, SURGICAL_DAMAGE_FACTOR, WEAPONS } from '../game/constants.js';
 import { factionText } from './faction-identity.js';
 import { worldFromViewport } from './camera.js';
+import { escapeHtml } from './html.js';
 
 /** Normalize new-game choices at submission, even if hidden controls are stale. */
 export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = false, scenario = 'annihilation', loadout = null } = {}) => {
@@ -196,16 +197,29 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
   });
 
   document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (root?.hidden) return;
     if (event.target.matches('input,select,textarea')) return;
     // A modal prompt owns the keyboard. Without this guard Escape resigns command
     // instead of dismissing the dialog, and command keys fire behind the modal.
     if (document.querySelector('dialog[open]')) return;
-    // An open ship menu takes Escape the same way: it closes, and the resign
-    // confirmation stays out of a keystroke that meant "put the popover away".
-    if (event.key === 'Escape' && document.querySelector('#ship-menu[open]')) {
-      event.preventDefault();
-      dispatch({ type: 'menu-close' });
-      return;
+    // Layered Escape chain: dismiss transient overlays before offering Resign.
+    if (event.key === 'Escape') {
+      if (document.querySelector('#ship-menu[open]')) {
+        event.preventDefault();
+        dispatch({ type: 'menu-close' });
+        return;
+      }
+      if (document.body?.classList?.contains('legend-open')) {
+        event.preventDefault();
+        dispatch({ type: 'legend-close' });
+        return;
+      }
+      if (document.body?.classList?.contains('focus-mode')) {
+        event.preventDefault();
+        dispatch({ type: 'focus-exit' });
+        return;
+      }
     }
     // Tab is the original's "pass turn", but swallowing it traps keyboard users on
     // whichever control they reached first — the command panel is twenty buttons that
@@ -232,23 +246,19 @@ let activeTargetPrompt = null;
 /** Called by the app's live redraw/frame boundary; preserves the selected ID. */
 export const refreshTargetPrompt = () => activeTargetPrompt?.();
 
-const escapeOption = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[char]);
-
 export const promptForTarget = (title, ships, options = {}) => new Promise((resolve) => {
   const dialog = document.querySelector('#target-dialog');
   const form = document.querySelector('#target-form');
   const select = document.querySelector('#target-select');
   document.querySelector('#target-title').textContent = title;
   select.innerHTML = ships
-    .map((ship) => `<option value="${escapeOption(ship.id)}">${escapeOption(ship.name)} — ${escapeOption(factionText(ship.faction))} (${escapeOption(ship.status)})</option>`)
+    .map((ship) => `<option value="${escapeHtml(ship.id)}">${escapeHtml(ship.name)} — ${escapeHtml(factionText(ship.faction))} (${escapeHtml(ship.status)})</option>`)
     .join('');
   if (options.defaultId) {
     // A named hull that went away must keep its identity. Never let the browser
     // select the first remaining contact in its place.
     if (!ships.some((ship) => ship.id === options.defaultId)) {
-      select.innerHTML += `<option value="${escapeOption(options.defaultId)}">Selected target unavailable</option>`;
+      select.innerHTML += `<option value="${escapeHtml(options.defaultId)}">Selected target unavailable</option>`;
     }
     select.value = options.defaultId;
   }
@@ -267,14 +277,8 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
   focusLabel.hidden = !precision;
   powerLabel.hidden = !precision;
   readout.hidden = !precision;
+  let syncFocusSystems = null;
   if (precision) {
-    focusSelect.innerHTML = ['standard', ...precision.systems]
-      .map((name) => `<option value="${name}">${name === 'standard' ? 'Standard targeting' : name[0].toUpperCase() + name.slice(1)}</option>`)
-      .join('');
-    focusSelect.value = [...focusSelect.options].some((option) => option.value === precision.focus)
-      ? precision.focus
-      : 'standard';
-    powerSlider.value = String(Number.isFinite(precision.power) ? precision.power : 100);
     const describe = () => {
       const power = Number(powerSlider.value);
       const scaled = precision.nominal * (power / 100);
@@ -283,9 +287,20 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
         ? `≈ ${Math.max(0, Math.round(scaled * (1 - spread)))}–${Math.round(scaled * (1 + spread))} damage, standard spread.`
         : `≈ up to ${Math.round(scaled * SURGICAL_DAMAGE_FACTOR)} damage to ${focusSelect.value}, no crew losses.`;
     };
+    const populateSystems = (preferredFocus) => {
+      const list = precision.systemsForTarget?.(select.value) ?? precision.systems ?? [];
+      focusSelect.innerHTML = ['standard', ...list]
+        .map((name) => `<option value="${escapeHtml(name)}">${name === 'standard' ? 'Standard targeting' : escapeHtml(name[0].toUpperCase() + name.slice(1))}</option>`)
+        .join('');
+      const hasOption = [...(focusSelect.options ?? [])].some((option) => option.value === preferredFocus);
+      focusSelect.value = hasOption ? preferredFocus : 'standard';
+      describe();
+    };
+    powerSlider.value = String(Number.isFinite(precision.power) ? precision.power : 100);
+    syncFocusSystems = () => populateSystems(focusSelect.value || precision.focus);
+    populateSystems(precision.focus);
     powerSlider.oninput = describe;
     focusSelect.onchange = describe;
-    describe();
   }
 
   let resolved = false;
@@ -307,7 +322,7 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     return result;
   };
   activeTargetPrompt = inspect;
-  select.onchange = inspect;
+  select.onchange = () => { syncFocusSystems?.(); inspect(); };
   document.querySelector('#crew-amount').oninput = inspect;
   document.querySelector('#transfer-command').onchange = inspect;
   if (precision) {
@@ -365,6 +380,12 @@ export const promptForConfirmation = (title, message) => new Promise((resolve) =
 export const promptForCoordinates = (title, labels, options = {}) => new Promise((resolve) => {
   const dialog = document.querySelector('#coordinate-dialog');
   const form = document.querySelector('#coordinate-form');
+  const firstInput = document.querySelector('#first-coordinate');
+  const secondInput = document.querySelector('#second-coordinate');
+  if (options.clear) {
+    firstInput.value = '';
+    secondInput.value = '';
+  }
   document.querySelector('#coordinate-title').textContent = title;
   document.querySelector('#first-coordinate-label').childNodes[0].textContent = labels[0];
   document.querySelector('#second-coordinate-label').childNodes[0].textContent = labels[1];
@@ -372,28 +393,29 @@ export const promptForCoordinates = (title, labels, options = {}) => new Promise
   const refresh = () => {
     if (!preview) return;
     preview.hidden = !options.preview;
-    preview.textContent = options.preview?.(Number(document.querySelector('#first-coordinate').value), Number(document.querySelector('#second-coordinate').value)) ?? '';
+    preview.textContent = options.preview?.(Number(firstInput.value), Number(secondInput.value)) ?? '';
   };
-  document.querySelector('#first-coordinate').oninput = refresh;
-  document.querySelector('#second-coordinate').oninput = refresh;
+  firstInput.oninput = refresh;
+  secondInput.oninput = refresh;
   refresh();
 
   let resolved = false;
-  form.onsubmit = (event) => {
+  const finish = (value) => {
     resolved = true;
+    firstInput.oninput = null;
+    secondInput.oninput = null;
+    firstInput.value = '';
+    secondInput.value = '';
+    resolve(value);
+  };
+  form.onsubmit = (event) => {
     // An empty number field reads as Number('') === 0, so dismissing this prompt
     // used to resolve [0, 0] — a legal zero-length move that passed the turn.
-    if (!submittedConfirm(event)) return resolve(null);
-    resolve([
-      Number(document.querySelector('#first-coordinate').value),
-      Number(document.querySelector('#second-coordinate').value),
-    ]);
+    if (!submittedConfirm(event)) return finish(null);
+    finish([Number(firstInput.value), Number(secondInput.value)]);
   };
   dialog.onclose = () => {
-    if (!resolved) {
-      resolved = true;
-      resolve(null);
-    }
+    if (!resolved) finish(null);
   };
   dialog.showModal();
 });
@@ -419,7 +441,7 @@ export const promptForTowDestination = (ships, victimName, options = {}) => new 
     : 'Aim the beam: pick a hull to slam the target into, or enter a destination. The tow spends your normal tractor pull — you choose the direction, not the distance.';
   document.querySelector('#tow-hull-label').textContent = options.destination ? "Aim at a ship’s position (optional)" : 'Ram a hull';
   hull.innerHTML = '<option value="">— use coordinates —</option>'
-    + ships.map((ship) => `<option value="${ship.id}">${ship.name} (${ship.x}, ${ship.y})</option>`).join('');
+    + ships.map((ship) => `<option value="${escapeHtml(ship.id)}">${escapeHtml(ship.name)} (${ship.x}, ${ship.y})</option>`).join('');
   xInput.value = options.destination?.x ?? '';
   yInput.value = options.destination?.y ?? '';
   const destination = () => hull.value ? ships.find((ship) => ship.id === hull.value)
