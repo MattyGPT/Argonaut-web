@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as constants from '../game/constants.js';
-import { REALTIME_COOLDOWN } from '../game/actions.js';
+import { REALTIME_COOLDOWN, REALTIME_UTILITY_COOLDOWN } from '../game/actions.js';
 
 // Validate maintained reference contracts, not a snapshot of prose or layout.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -85,7 +85,10 @@ for (const [, tableTag, tableBody] of guide.matchAll(/(<table\b[^>]*>)([\s\S]*?)
       assert(!documentedScopes.has(command), `Command has duplicate guide entries: ${command}`);
       documentedScopes.set(command, scopes);
       const cooldownCommand = command === 'tractor-direct' ? 'tractor' : command;
-      assert.equal(cells[2].includes('Cycle'), REALTIME_COOLDOWN.has(cooldownCommand), `Real-time cost disagrees with the command handler: ${command}`);
+      const inWeaponLane = REALTIME_COOLDOWN.has(cooldownCommand);
+      const inUtilityLane = REALTIME_UTILITY_COOLDOWN.has(cooldownCommand);
+      assert.equal(cells[2].includes('Utility cycle'), inUtilityLane, `Real-time utility cost disagrees with the command handler: ${command}`);
+      assert.equal(cells[2].includes('Cycle') && !cells[2].includes('Utility cycle'), inWeaponLane, `Real-time cost disagrees with the command handler: ${command}`);
     }
   }
 }
@@ -96,8 +99,13 @@ const commandStart = actions.indexOf('const applyCommand =');
 const commandEnd = actions.indexOf('const REALTIME_COOLDOWN', commandStart);
 assert(commandStart >= 0 && commandEnd > commandStart, 'Could not locate player command handlers');
 const handlerCommands = new Set([...actions.slice(commandStart, commandEnd).matchAll(/case '([^']+)'/g)].map(([, command]) => command));
+const manualStart = actions.indexOf('const applyManualCommand =');
+const manualEnd = actions.indexOf('const confirmedCommandState =', manualStart);
+const manualCommands = manualStart >= 0 && manualEnd > manualStart
+  ? new Set([...actions.slice(manualStart, manualEnd).matchAll(/action\.type === '([^']+)'/g)].map(([, command]) => command))
+  : new Set();
 const menuCommands = new Set([...actions.matchAll(/offer\('([^']+)'/g)].map(([, command]) => command));
-const currentCommands = new Set([...keyCommands, ...handlerCommands, ...menuCommands]);
+const currentCommands = new Set([...keyCommands, ...handlerCommands, ...manualCommands, ...menuCommands]);
 for (const command of currentCommands) assert(documented.has(command), `Guide has no scoped command entry for ${command}`);
 for (const command of documented) assert(currentCommands.has(command), `Guide documents an unknown command: ${command}`);
 for (const command of documented) assert(documentedScopes.has(command), `Command missing scoped timing information: ${command}`);

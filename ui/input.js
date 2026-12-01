@@ -1,13 +1,13 @@
-import { GRID_SIZE, SURGICAL_DAMAGE_FACTOR, WEAPONS } from '../game/constants.js';
+import { GRID_SIZE, SCENARIO_IDS, SURGICAL_DAMAGE_FACTOR, WEAPONS } from '../game/constants.js';
 import { factionText } from './faction-identity.js';
 import { worldFromViewport } from './camera.js';
 import { escapeHtml } from './html.js';
 
 /** Normalize new-game choices at submission, even if hidden controls are stale. */
-export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = false, scenario = 'annihilation', loadout = null } = {}) => {
+export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = false, scenario = 'annihilation', loadout = null, volatileSpace, campaignRealtime } = {}) => {
   const reimagined = ruleset === 'reimagined';
   const wantsCampaign = reimagined && Boolean(campaign);
-  const validScenario = ['annihilation', 'defend-xanadu', 'hunt-the-vendetta'].includes(scenario)
+  const validScenario = SCENARIO_IDS.includes(scenario)
     && !(scenario === 'defend-xanadu' && loadout?.xanadu === false);
   return {
     reimagined,
@@ -15,6 +15,8 @@ export const normalizeNewGameOptions = ({ ruleset, campaign = false, realtime = 
     realtime: reimagined && !wantsCampaign && Boolean(realtime),
     scenario: reimagined && validScenario ? scenario : 'annihilation',
     loadout: reimagined ? loadout : null,
+    ...(volatileSpace !== undefined ? { volatileSpace: reimagined && !wantsCampaign && Boolean(volatileSpace) } : {}),
+    ...(campaignRealtime !== undefined ? { campaignRealtime: wantsCampaign && Boolean(campaignRealtime) } : {}),
   };
 };
 
@@ -147,6 +149,18 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
         mode: droneModeButton.dataset.droneMode,
         ...(droneModeButton.dataset.droneShip ? { shipId: droneModeButton.dataset.droneShip } : {}),
       });
+      return;
+    }
+    // Real-time follow-up action queue button (Stream 5).
+    const queueBtn = event.target.closest('[data-queue-command]');
+    if (queueBtn) {
+      if (queueBtn.disabled || queueBtn.getAttribute?.('aria-disabled') === 'true') return;
+      const queued = {
+        type: queueBtn.dataset.queueCommand,
+        ...(queueBtn.dataset.queueTarget ? { targetId: queueBtn.dataset.queueTarget } : {}),
+        ...(queueBtn.dataset.queueSlingshot === 'true' ? { slingshot: true } : {}),
+      };
+      dispatch({ type: 'queue-action', queued });
       return;
     }
     // Ship-menu commands carry the hull they were opened for, so they skip the
@@ -393,6 +407,7 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
   const explanation = document.querySelector('#target-explanation');
   const shotFactors = document.querySelector('#target-shot-factors');
   const confirm = form.querySelector?.('button[value="confirm"]') ?? document.querySelector('#target-form button[value="confirm"]');
+  const queueBtn = form.querySelector?.('#target-queue-btn') ?? document.querySelector('#target-queue-btn');
   const inspect = () => {
     const current = details();
     const result = options.availability?.(current) ?? { available: Boolean(select.value), text: select.value ? '' : 'No known target is available.' };
@@ -403,6 +418,11 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
       if (shotFactors.innerHTML !== html) shotFactors.innerHTML = html;
     }
     if (confirm) confirm.disabled = !result.available;
+    if (queueBtn) {
+      const allowQueue = Boolean(options.canQueue?.(current, result));
+      queueBtn.hidden = !allowQueue;
+      queueBtn.disabled = !allowQueue;
+    }
     return result;
   };
   activeTargetPrompt = inspect;
@@ -421,6 +441,7 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     select.onchange = null;
     document.querySelector('#crew-amount').oninput = null;
     document.querySelector('#transfer-command').onchange = null;
+    if (queueBtn) queueBtn.hidden = true;
     resolve(value);
   };
   const close = () => {
@@ -429,6 +450,13 @@ export const promptForTarget = (title, ships, options = {}) => new Promise((reso
     if (!resolved && !dialog.open) finish(null);
   };
   form.onsubmit = (event) => {
+    if (event?.submitter?.value === 'queue') {
+      const current = details();
+      const result = inspect();
+      if (!options.canQueue?.(current, result)) { event.preventDefault?.(); return; }
+      finish({ ...current, queueFollowUp: true });
+      return;
+    }
     // The select always carries a value, so dismissing this prompt used to fire
     // the command at whichever target had been preselected for it.
     if (!submittedConfirm(event)) return finish(null);

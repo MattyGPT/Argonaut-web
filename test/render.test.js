@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, getShip, isNeutral, sensorRange, spawnDrone, spawnEncounter } from '../game/state.js';
+import { createGame, effectiveFeatureRadius, getShip, isNeutral, sensorRange, solarFlareForTurn, spawnDrone, spawnEncounter } from '../game/state.js';
 import { createRng } from '../game/rng.js';
 import { actionAvailability, applyPlayerAction, launchDrones } from '../game/actions.js';
-import { commandReadiness, fanOutOffsets, journalCardsHtml, markerFanOptions, renderGame, reportFor, targetExplanation, targetGeometryKnown, terminalNarrative, updateSensorCard } from '../ui/render.js';
+import { commandReadiness, describeQueuedAction, fanOutOffsets, journalCardsHtml, markerFanOptions, queuedActionBarHtml, readinessHtml, renderGame, reportFor, targetExplanation, targetGeometryKnown, terminalNarrative, updateSensorCard } from '../ui/render.js';
+import { commandPriorities } from '../ui/command-priorities.js';
 import { createJournal } from '../ui/battle-journal.js';
 import { factionBadgeHtml, factionIdentity } from '../ui/faction-identity.js';
 import { createOperationGame } from '../game/operations.js';
@@ -1900,4 +1901,103 @@ test('Reimagined ship menu and sensor card expose tractor slingshot, new standin
   const card = read('#sensor-card').innerHTML;
   assert.match(card, /Overdrive Thrusters/, 'sensor card shows faction signature hardware pill');
   assert.match(card, /Captured Axis hull/, 'sensor card notes captured origin faction');
+});
+
+test('Real-time dual cooldown separates utility lane from weapons and renders queued follow-up pill', () => {
+  const base = withFlagship(createGame({ seed: 's5-rt-dual', reimagined: true, realtime: true }), { shields: 100 });
+  const afterShields = applyPlayerAction(base, { type: 'shields' }).game;
+  assert.equal(afterShields.utilityReadyAt[base.playerShipId], 0.5, 'utility action uses 0.5-sd lane');
+  assert.equal(afterShields.readyAt?.[base.playerShipId] ?? 0, 0, 'weapon lane remains ready');
+
+  elements.clear();
+  renderGame(afterShields);
+  const consoleHtml = read('#console').innerHTML;
+  assert.match(consoleHtml, /Utility cycle: 0\.5 stardates remaining/, 'readiness reports active utility cooldown');
+  assert.match(consoleHtml, /utility-track/, 'readiness renders dedicated utility cooldown meter');
+  assert.match(consoleHtml, /data-command="shields" disabled/, 'shields disables while utility lane cools');
+  assert.match(consoleHtml, /data-queue-command="shields"/, 'shields exposes inline Queue button while cooling');
+  assert.match(consoleHtml, /data-command="phasers" (?!disabled)/, 'phasers stays ready on independent weapon lane');
+
+  const queued = applyPlayerAction(afterShields, {
+    type: 'queue-action',
+    queued: { type: 'phasers', targetId: 'axis-flagship' },
+  }).game;
+  assert.match(describeQueuedAction(queued, queued.queuedAction), /Phasers → /);
+  elements.clear();
+  renderGame(queued);
+  const queuedConsole = read('#console').innerHTML;
+  assert.match(queuedConsole, /id="queued-action-bar"/);
+  assert.match(queuedConsole, /Queued:/);
+  assert.match(queuedConsole, /data-command="clear-queue"/);
+  assert.equal(queuedActionBarHtml(createGame({ seed: 's5-classic-no-q' })), '', 'Classic renders no queue bar');
+  assert.match(readinessHtml(afterShields), /utility-track/);
+  assert.match(commandReadiness(afterShields), /Utility cycle: 0\.5 stardates remaining/);
+});
+
+test('Volatile Space renders Solar Flare warning/active banners, mode badge, and expanded ion storm radius', () => {
+  const base = createGame({ seed: 's5-volatile-ui', reimagined: true, volatileSpace: true });
+  const storm = { id: 'ion-test', type: 'ion-storm', x: 100, y: 100, radius: 20 };
+  const flareTurn = base.solarFlare.nextTurn;
+  const warnTurn = Math.max(1, flareTurn - 2);
+  const warningGame = {
+    ...base,
+    turn: warnTurn,
+    terrain: [storm],
+    solarFlare: solarFlareForTurn(base.seed, warnTurn),
+  };
+  elements.clear();
+  renderGame(warningGame);
+  assert.match(read('#mode-readout').textContent, /VOLATILE/);
+  assert.equal(read('#solar-flare-banner').hidden, false);
+  assert.match(read('#solar-flare-banner').textContent, /SOLAR FLARE IN \d+ SD/i);
+  assert.ok(commandPriorities(warningGame).notices.some((n) => n.id === 'solar-flare-warning'));
+
+  const activeGame = {
+    ...warningGame,
+    turn: flareTurn,
+    solarFlare: solarFlareForTurn(base.seed, flareTurn),
+  };
+  const expectedRadius = effectiveFeatureRadius(activeGame, storm);
+  assert.ok(expectedRadius > storm.radius, 'active solar flare expands ion storm radius');
+  elements.clear();
+  renderGame(activeGame);
+  assert.match(read('#solar-flare-banner').textContent, /SOLAR FLARE ACTIVE/i);
+  assert.match(read('#map-field').innerHTML, /class="terrain ion-storm flare-surged"/);
+  const expectedDiameter = `${(2 * expectedRadius / activeGame.gridSize) * 100}%`;
+  assert.ok(read('#map-field').innerHTML.includes(`--d:${expectedDiameter}`), 'map draws flare-expanded ion storm diameter');
+  assert.match(read('#minimap').innerHTML, /mini-terrain ion-storm flare-surged/);
+  assert.ok(commandPriorities(activeGame).notices.some((n) => n.id === 'solar-flare-active'));
+});
+
+test('Stream 5 scenarios surface Prize War, Relay Dominance, and Hunt intercept/recorder progress cleanly', () => {
+  const prizeGame = createGame({ seed: 's5-prize-ui', reimagined: true, scenario: 'prize-war' });
+  elements.clear();
+  renderGame(prizeGame);
+  assert.equal(read('#mode-readout').textContent, 'REIMAGINED · PRIZE WAR');
+  assert.match(commandPriorities(prizeGame).objective, /Prize War/i);
+  assert.match(read('#report').innerHTML, /Prize War/i);
+
+  const relayGame = {
+    ...createGame({ seed: 's5-relay-ui', reimagined: true, scenario: 'relay-dominance' }),
+    relayControl: { Federation: 7, Axis: 3, Bloc: 0, Cabal: 0 },
+  };
+  elements.clear();
+  renderGame(relayGame);
+  assert.equal(read('#mode-readout').textContent, 'REIMAGINED · RELAY DOMINANCE');
+  assert.match(commandPriorities(relayGame).objective, /7\/25 CP/);
+  assert.match(read('#report').innerHTML, /Relay Dominance/i);
+
+  const huntBase = createGame({ seed: 's5-hunt-ui', reimagined: true, scenario: 'hunt-the-vendetta' });
+  const huntClueTurn = { ...huntBase, turn: 6 };
+  const cluePriorities = commandPriorities(huntClueTurn);
+  assert.ok(cluePriorities.notices.some((n) => n.id === 'hunt-clue'), 'radio intercept clue surfaces while hunting');
+
+  const huntWithRecorder = {
+    ...huntBase,
+    turn: 6,
+    ships: huntBase.ships.map((s) => (s.id === huntBase.objectiveShipId ? { ...s, status: 'destroyed', shields: 0, crew: 0 } : s)),
+  };
+  const priorities = commandPriorities(huntWithRecorder);
+  assert.match(priorities.objective, /Flight recorder/i);
+  assert.ok(priorities.notices.some((n) => n.id === 'flight-recorder'));
 });

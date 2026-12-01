@@ -5118,5 +5118,440 @@ body.classic .fleet-stance-btn.active {
 
 @media (prefers-reduced-motion: reduce) {
   .schematic, .schematic-bar > i, .schematic-units > i,
-  .map-preview-layer *, #fleet-drawer-panel *, .ping-pulse-dot { transition: none; animation: none; }
+  .map-preview-layer *, #fleet-drawer-panel *, .ping-pulse-dot,
+  .solar-flare-banner, .terrain.ion-storm.flare-surged { transition: none; animation: none; }
 }
+
+/* --- Stream 5 UI Wiring: Volatile Space, Dual Cooldown / Queue, Challenges, Moments, Living Sector --- */
+
+.solar-flare-banner {
+  position: absolute;
+  top: .45rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  max-width: calc(100% - 2rem);
+  padding: .2rem .65rem;
+  border-radius: 999px;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-align: center;
+  pointer-events: none;
+  border: 1px solid rgba(255, 198, 92, .75);
+  background: rgba(34, 20, 6, .88);
+  color: #ffd98a;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .55);
+}
+.solar-flare-banner.flare-active {
+  border-color: rgba(255, 114, 78, .9);
+  background: rgba(54, 14, 10, .92);
+  color: #ffb8a3;
+  animation: flare-banner-pulse 1.4s ease-in-out infinite;
+}
+@keyframes flare-banner-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 114, 78, .45); }
+  50% { box-shadow: 0 0 12px 2px rgba(255, 114, 78, .7); }
+}
+.terrain.ion-storm.flare-surged {
+  border-color: rgba(255, 152, 86, .95);
+  box-shadow: 0 0 16px rgba(255, 128, 64, .35), inset 0 0 14px rgba(255, 152, 86, .24);
+}
+.mini-terrain.ion-storm.flare-surged {
+  border-color: rgba(255, 152, 86, .95);
+}
+
+.cooldown-track.utility-track {
+  margin-top: .18rem;
+  height: 3px;
+  background: rgba(96, 214, 178, .18);
+}
+.cooldown-track.utility-track > .cooldown-fill {
+  background: linear-gradient(90deg, #4ad8a8, #7cf0ca);
+}
+
+.queued-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem;
+  margin: 0 .65rem .35rem;
+  padding: .24rem .5rem;
+  border: 1px solid rgba(105, 228, 255, .55);
+  border-radius: 4px;
+  background: rgba(12, 38, 60, .72);
+  font-size: .72rem;
+  color: #d4f1ff;
+}
+.queued-action-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queued-action-text b {
+  color: var(--cyan);
+}
+.queued-cancel-btn {
+  flex: 0 0 auto;
+}
+
+.command-control-row {
+  display: flex;
+  align-items: stretch;
+  gap: .25rem;
+  min-width: 0;
+}
+.command-control-row > button:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.queue-inline-btn {
+  flex: 0 0 auto;
+  padding: .15rem .38rem;
+  font-size: .66rem;
+  white-space: nowrap;
+}
+
+/* New Game: Challenge code & 3-operation launcher */
+.challenge-import {
+  display: grid;
+  gap: .22rem;
+  min-width: 0;
+}
+.challenge-import-row {
+  display: flex;
+  gap: .35rem;
+  align-items: center;
+  min-width: 0;
+}
+.challenge-import-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+.challenge-import-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.operation-launcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-top: .35rem;
+}
+.operation-launcher button {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+/* War Chronicle: Verifiable Score Card & Memorable Moments */
+.chronicle-score-card {
+  display: grid;
+  gap: .42rem;
+  margin: .35rem 0 .6rem;
+  padding: .55rem .7rem;
+  border: 1px solid rgba(105, 228, 255, .45);
+  border-radius: 6px;
+  background: rgba(8, 24, 42, .78);
+}
+.score-card-head {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-width: 0;
+}
+.score-grade {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  font-size: 1.15rem;
+  font-weight: 800;
+  border: 1.5px solid var(--cyan);
+  background: rgba(105, 228, 255, .14);
+  color: var(--cyan);
+}
+.score-grade.grade-s { border-color: #ffd56a; background: rgba(255, 213, 106, .18); color: #ffd56a; }
+.score-grade.grade-a { border-color: var(--fed); background: rgba(103, 230, 178, .18); color: var(--fed); }
+.score-grade.grade-b { border-color: var(--cyan); color: var(--cyan); }
+.score-grade.grade-c { border-color: #c9b58a; color: #e2cfa4; }
+.score-grade.grade-d { border-color: var(--axis); color: var(--axis); }
+.score-card-title {
+  display: grid;
+  gap: .1rem;
+  min-width: 0;
+}
+.score-card-title strong {
+  font-size: .84rem;
+  color: #e9f8ff;
+}
+.score-card-sub,
+.score-card-metrics {
+  margin: 0;
+  font-size: .72rem;
+  color: #9dc2d6;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.score-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+.score-challenge-code {
+  padding: .14rem .38rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(4, 12, 22, .85);
+  color: var(--cyan);
+  font-size: .68rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.chronicle-moments-list {
+  list-style: none;
+  padding-left: 0 !important;
+}
+.chronicle-moment-item {
+  padding: .28rem .42rem;
+  border-left: 2px solid rgba(105, 228, 255, .45);
+  background: rgba(10, 26, 44, .45);
+  border-radius: 0 4px 4px 0;
+}
+.moment-kind {
+  display: inline-block;
+  padding: .04rem .34rem;
+  border-radius: 999px;
+  font-size: .64rem;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  border: 1px solid rgba(105, 228, 255, .55);
+  background: rgba(105, 228, 255, .14);
+  color: var(--cyan);
+}
+.moment-kind.moment-tow-ram { border-color: #ff9c66; color: #ffba92; background: rgba(255, 156, 102, .14); }
+.moment-kind.moment-prize-capture,
+.moment-kind.moment-prize-recapture { border-color: #ffd56a; color: #ffe39b; background: rgba(255, 213, 106, .14); }
+.moment-kind.moment-ace-milestone { border-color: #c79cff; color: #dec4ff; background: rgba(199, 156, 255, .14); }
+.moment-kind.moment-heroic-survival { border-color: var(--fed); color: var(--fed); background: rgba(103, 230, 178, .14); }
+.moment-kind.moment-self-destruct { border-color: var(--axis); color: #ff9f8e; background: rgba(255, 118, 97, .14); }
+.moment-kind.moment-derelict-rescue { border-color: #7ee3ff; color: #b2efff; }
+.moment-declassified {
+  display: inline-block;
+  padding: .03rem .3rem;
+  border-radius: 3px;
+  font-size: .62rem;
+  font-weight: 700;
+  border: 1px solid rgba(255, 213, 106, .55);
+  color: #ffd56a;
+  background: rgba(255, 213, 106, .12);
+}
+
+/* Living Sector Campaign SVG & Side Panel */
+.sector-node polygon.fortress-shell {
+  fill: #9fb6c6;
+  stroke: #ffd56a;
+  stroke-width: 2;
+}
+.sector-node.Federation polygon.fortress-shell { fill: var(--fed); }
+.sector-node.Axis polygon.fortress-shell { fill: var(--axis); }
+.sector-node.Bloc polygon.fortress-shell { fill: var(--bloc); }
+.sector-node.Cabal polygon.fortress-shell { fill: var(--cabal); }
+.sector-node .fortress-ring {
+  fill: none;
+  stroke: rgba(255, 213, 106, .65);
+  stroke-width: 1.2;
+  stroke-dasharray: 2.5 2;
+}
+.sector-node .sector-op-glyph {
+  fill: none;
+  stroke: #071322;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sector-op-pip circle {
+  fill: #071322;
+  stroke: var(--gold);
+  stroke-width: 1.2;
+}
+.sector-op-pip.conseq-survey-intel circle { stroke: var(--cyan); }
+.sector-op-pip.conseq-supply-cache circle { stroke: var(--fed); }
+.sector-op-pip.conseq-staging-disruption circle { stroke: var(--axis); }
+.sector-op-pip text {
+  fill: #eaf6ff;
+  font-size: 6.5px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+.sector-intel-pip circle {
+  fill: #071322;
+  stroke: var(--cyan);
+  stroke-width: 1.2;
+}
+.sector-intel-pip .intel-dot {
+  fill: var(--cyan);
+  stroke: none;
+}
+.sector-node .drift-ring {
+  fill: none;
+  stroke: rgba(145, 212, 240, .65);
+  stroke-width: 1.2;
+  stroke-dasharray: 2.5 2.5;
+}
+.sector-node.drift-resolved circle.hollow.resolved {
+  stroke: #567387;
+  opacity: .72;
+}
+.sector-node.selected polygon.fortress-shell {
+  stroke: var(--cyan);
+  stroke-width: 2.6;
+}
+
+.sector-callout {
+  margin: .4rem .65rem;
+  padding: .42rem .58rem;
+  border: 1px solid rgba(74, 126, 162, .58);
+  border-radius: 5px;
+  background: rgba(8, 22, 38, .72);
+  font-size: .74rem;
+  line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sector-callout p { margin: .2rem 0 0; color: #b8d3e4; }
+.sector-callout strong { color: #e9f8ff; }
+.sector-callout .sector-actions { padding: .35rem 0 0; }
+.sector-fortress-card { border-color: rgba(255, 213, 106, .65); background: rgba(34, 24, 8, .72); }
+.sector-op-head, .nemesis-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .3rem;
+}
+.conseq-badge {
+  display: inline-block;
+  padding: .05rem .38rem;
+  border-radius: 999px;
+  font-size: .64rem;
+  font-weight: 700;
+  border: 1px solid var(--cyan);
+  color: var(--cyan);
+  background: rgba(105, 228, 255, .14);
+}
+.conseq-badge.conseq-supply-cache { border-color: var(--fed); color: var(--fed); background: rgba(103, 230, 178, .14); }
+.conseq-badge.conseq-staging-disruption { border-color: var(--axis); color: #ffb2a2; background: rgba(255, 118, 97, .14); }
+.sector-drift-card { border-color: rgba(126, 212, 248, .65); }
+.sector-drift-card.resolved { opacity: .82; border-style: dashed; }
+.sector-intel-card { border-color: rgba(105, 228, 255, .6); background: rgba(7, 28, 44, .78); }
+.sector-nemesis-card { border-color: rgba(255, 118, 97, .7); background: rgba(36, 12, 14, .72); }
+.sector-nemesis-card.defeated { border-color: rgba(103, 230, 178, .55); background: rgba(10, 28, 22, .65); }
+.nemesis-status {
+  font-size: .64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  padding: .04rem .34rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 118, 97, .75);
+  color: #ffb2a2;
+}
+.nemesis-status.defeated { border-color: var(--fed); color: var(--fed); }
+.nemesis-stats { font-size: .69rem; color: #c4a4a8; }
+
+.spec-badge {
+  display: inline-block;
+  padding: .03rem .32rem;
+  border-radius: 999px;
+  font-size: .62rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+  border: 1px solid rgba(105, 228, 255, .55);
+  background: rgba(105, 228, 255, .14);
+  color: var(--cyan);
+  white-space: nowrap;
+}
+.spec-badge.spec-gunnery { border-color: rgba(255, 118, 97, .65); color: #ffb2a2; background: rgba(255, 118, 97, .14); }
+.spec-badge.spec-helm { border-color: rgba(105, 228, 255, .65); color: var(--cyan); }
+.spec-badge.spec-damage-control { border-color: rgba(103, 230, 178, .65); color: var(--fed); background: rgba(103, 230, 178, .14); }
+.spec-badge.spec-boarding { border-color: rgba(255, 213, 106, .65); color: #ffe08a; background: rgba(255, 213, 106, .14); }
+
+.dockyard-voucher-btn {
+  border-color: rgba(103, 230, 178, .75);
+  background: rgba(18, 70, 52, .75);
+  color: #d9fff0;
+}
+.dockyard-scrap-btn {
+  border-color: rgba(255, 138, 112, .5);
+  color: #ffc2b4;
+}
+.dockyard-transfers,
+.dockyard-swaps {
+  display: grid;
+  gap: .3rem;
+  padding-top: .4rem;
+  border-top: 1px dashed rgba(50, 96, 128, .5);
+  min-width: 0;
+}
+.dockyard-transfer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .28rem;
+  align-items: center;
+  min-width: 0;
+}
+.dockyard-transfer-row select {
+  flex: 1 1 7rem;
+  min-width: 0;
+  max-width: 100%;
+  font-size: .7rem;
+}
+.dockyard-transfer-row input[type="number"] {
+  width: 3.8rem;
+  min-width: 0;
+  font-size: .7rem;
+}
+.dockyard-transfer-row button {
+  flex: 0 0 auto;
+}
+
+/* Classic theme parity for all Stream 5 elements */
+body.classic .solar-flare-banner,
+body.classic .queued-action-bar,
+body.classic .chronicle-score-card,
+body.classic .score-grade,
+body.classic .score-challenge-code,
+body.classic .chronicle-moment-item,
+body.classic .moment-kind,
+body.classic .moment-declassified,
+body.classic .sector-callout,
+body.classic .conseq-badge,
+body.classic .nemesis-status,
+body.classic .spec-badge,
+body.classic .dockyard-voucher-btn,
+body.classic .dockyard-scrap-btn {
+  border-radius: 0;
+  background: #000;
+  border-color: #145014;
+  color: #38ff38;
+  box-shadow: none;
+}
+body.classic .sector-callout p,
+body.classic .score-card-sub,
+body.classic .score-card-metrics,
+body.classic .nemesis-stats { color: inherit; }
+body.classic .sector-node polygon.fortress-shell,
+body.classic .sector-op-pip circle,
+body.classic .sector-intel-pip circle { stroke: #38ff38; }
+body.classic .sector-op-pip text { fill: #38ff38; }
+body.classic .sector-intel-pip .intel-dot { fill: #38ff38; }
+body.classic .terrain.ion-storm.flare-surged { border-color: #38ff38; box-shadow: none; }
+

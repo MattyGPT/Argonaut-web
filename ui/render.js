@@ -1,7 +1,7 @@
 import { commandPriorities, commandPrioritiesMarkup, commandOrderLines } from './command-priorities.js';
 import { compactContactIds, previousCompactContacts } from './contacts.js';
 import { ARCS, DOCKING, DRONE_MODES, FACTIONS, GRID_SIZE, MANEUVER, POWER_SINKS, PRIZE, RANGES, REALTIME, REFITS, STANCES, TERRAIN } from '../game/constants.js';
-import { actionAvailability, canLaunchDrones, REALTIME_COOLDOWN, sensorContact } from '../game/actions.js';
+import { actionAvailability, canLaunchDrones, REALTIME_COOLDOWN, REALTIME_UTILITY_COOLDOWN, realtimeCooldownFor, sensorContact } from '../game/actions.js';
 import { scenarioFor, scenarioProgress } from '../game/scenarios.js';
 import { isOperation } from '../game/operations.js';
 import { cameraWindow, distanceScale, fieldTransform, minimapWindow, viewportFromWorld } from './camera.js';
@@ -21,6 +21,7 @@ import {
   dockedAt,
   droneModeOf,
   dronesOf,
+  effectiveFeatureRadius,
   factionTrait,
   heldRelaysOf,
   movementCapacity,
@@ -503,9 +504,66 @@ const commandList = (game, actor) => {
 
 export const cooldownProgress = (game) => {
   if (!game?.realtime) return null;
-  const remaining = Math.max(0, (game.readyAt?.[game.playerShipId] ?? 0) - simTimeOf(game));
-  const interval = REALTIME.volleyInterval || 1;
+  const cd = realtimeCooldownFor(game, 'phasers');
+  const remaining = Math.max(0, cd.readyAt - simTimeOf(game));
+  const interval = cd.interval || REALTIME.volleyInterval || 1;
   return { remaining, percent: Math.round(Math.max(0, Math.min(1, 1 - remaining / interval)) * 100) };
+};
+
+export const utilityCooldownProgress = (game) => {
+  if (!game?.realtime) return null;
+  const cd = realtimeCooldownFor(game, 'shields');
+  const remaining = Math.max(0, cd.readyAt - simTimeOf(game));
+  const interval = cd.interval || REALTIME.utilityInterval || 0.5;
+  return { remaining, percent: Math.round(Math.max(0, Math.min(1, 1 - remaining / interval)) * 100) };
+};
+
+const QUEUED_LABELS = Object.freeze({
+  phasers: 'Phasers',
+  photons: 'Photons',
+  spread: 'Spread',
+  ion: 'Ion',
+  tractor: 'Tractor',
+  transport: 'Transport',
+  shields: 'Shields',
+  launch: 'Launch drones',
+  'tow-start': 'Maintain tow',
+  'tow-release': 'Release tow',
+  move: 'Move',
+  disengage: 'Disengage',
+  hyperspace: 'Hyperspace',
+  'self-destruct': 'Self-destruct',
+  pass: 'Hold position',
+});
+
+export const describeQueuedAction = (game, queued) => {
+  if (!queued?.type) return '';
+  const base = queued.type === 'tow-start' && queued.slingshot
+    ? 'Tractor slingshot'
+    : (QUEUED_LABELS[queued.type] ?? cap(queued.type));
+  if (queued.targetId) {
+    const target = getShip(game, queued.targetId);
+    const label = target && targetGeometryKnown(game, target) ? target.name : 'contact';
+    const amt = queued.type === 'transport' && Number.isFinite(Number(queued.amount)) ? ` (${queued.amount})` : '';
+    return `${base}${amt} → ${label}`;
+  }
+  if (queued.type === 'move' && Number.isFinite(Number(queued.dx)) && Number.isFinite(Number(queued.dy))) {
+    const dx = Math.round(Number(queued.dx));
+    const dy = Math.round(Number(queued.dy));
+    return `${base} (${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy})`;
+  }
+  return base;
+};
+
+export const queuedActionBarHtml = (game, view = {}) => {
+  if (!game?.realtime || !game.queuedAction || game.outcome || isSpectator(game) || view.replayMode) return '';
+  const summary = describeQueuedAction(game, game.queuedAction);
+  if (!summary) return '';
+  const locked = Boolean(view.battlePaused || view.playbackLocked);
+  return `<div id="queued-action-bar" class="queued-action-bar" data-console-key="queued-action" role="status">`
+    + `<span class="queued-action-text">Queued: <b>${escapeJournal(summary)}</b></span>`
+    + `<button type="button" class="secondary tiny queued-cancel-btn" data-command="clear-queue"${locked ? ' disabled' : ''}>Cancel</button>`
+    + `</div>`;
 };
 
 export const readinessHtml = (game, view = {}) => {
@@ -518,10 +576,14 @@ export const readinessHtml = (game, view = {}) => {
   );
   const pill = volleyWindow ? '<span class="volley-window-pill">VOLLEY WINDOW</span> ' : '';
   const cooldown = cooldownProgress(game);
+  const utilCooldown = utilityCooldownProgress(game);
   const bar = cooldown
-    ? `<span class="cooldown-track${cooldown.remaining > 0 ? ' cycling' : ' ready'}" aria-hidden="true"><i class="cooldown-fill" style="width:${cooldown.percent}%"></i></span>`
+    ? `<span class="cooldown-track${cooldown.remaining > 0 ? ' cycling' : ' ready'}" aria-hidden="true" title="Weapon cycle (1.0 sd)"><i class="cooldown-fill" style="width:${cooldown.percent}%"></i></span>`
     : '';
-  return `${pill}<span class="readiness-text">${escapeJournal(text)}</span>${bar}`;
+  const utilBar = utilCooldown && utilCooldown.remaining > 0
+    ? `<span class="cooldown-track utility-track cycling" aria-hidden="true" title="Utility cycle (0.5 sd)"><i class="cooldown-fill" style="width:${utilCooldown.percent}%"></i></span>`
+    : '';
+  return `${pill}<span class="readiness-text">${escapeJournal(text)}</span>${bar}${utilBar}`;
 };
 
 const cap = (value) => value[0].toUpperCase() + value.slice(1);
@@ -536,8 +598,12 @@ export const commandReadiness = (game, view = {}) => {
     if (acted.move && !acted.volley) return 'Maneuver spent — a volley remains this stardate, or pass to end it.';
     return 'Ready — choose a command for this stardate.';
   }
-  const remaining = Math.max(0, (game.readyAt?.[game.playerShipId] ?? 0) - simTimeOf(game));
-  return `${remaining > 0 ? `Command cycle: ${remaining.toFixed(1)} stardates remaining.` : 'Command cycle ready.'} Automatic conn: ${game.autoConn ? 'on' : 'off'}.`;
+  const now = simTimeOf(game);
+  const remaining = Math.max(0, realtimeCooldownFor(game, 'phasers').readyAt - now);
+  const utilRemaining = Math.max(0, realtimeCooldownFor(game, 'shields').readyAt - now);
+  const weaponPart = remaining > 0 ? `Command cycle: ${remaining.toFixed(1)} stardates remaining.` : 'Command cycle ready.';
+  const utilPart = utilRemaining > 0 ? ` Utility cycle: ${utilRemaining.toFixed(1)} stardates remaining.` : '';
+  return `${weaponPart}${utilPart} Automatic conn: ${game.autoConn ? 'on' : 'off'}.`;
 };
 
 const consoleSection = (key, label, content) => content
@@ -714,14 +780,16 @@ export const targetExplanation = (game, action, view = {}) => {
   const result = actionAvailability(game, action, { targetKnown: known });
   const unavailable = view.battlePaused ? 'Resolving orders — command unavailable.' : isSpectator(game) ? 'Observing — command unavailable.' : result.reason;
   const facts = result.facts;
+  const cd = realtimeCooldownFor(game, action.type);
+  const cycleLabel = cd.kind === 'utility' ? 'Utility cycle' : 'Shared command cycle';
   const lines = view.compact ? [
     ...(facts.range != null ? [`Range ${Number(facts.range.toFixed(1))}`] : []),
-    unavailable || `Ready${game.realtime && !REALTIME_COOLDOWN.has(action.type) ? ' (free command)' : ''}.`,
+    unavailable || `Ready${game.realtime && !cd.cycles ? ' (free command)' : ''}.`,
   ] : [
     ...(facts.distance != null ? [`Distance ${facts.distance.toFixed(1)}.`] : []),
     ...(facts.range != null ? [`Range ${Number(facts.range.toFixed(1))}.`] : []),
-    ...(game.realtime && REALTIME_COOLDOWN.has(action.type) ? [facts.readiness.ready ? 'Shared command cycle ready.' : `Shared command cycle: ${facts.readiness.remaining.toFixed(1)} stardates remaining.`] : []),
-    ...(game.realtime && !REALTIME_COOLDOWN.has(action.type) ? ['Free command; does not use the shared cycle.'] : []),
+    ...(game.realtime && cd.cycles ? [facts.readiness.ready ? `${cycleLabel} ready.` : `${cycleLabel}: ${facts.readiness.remaining.toFixed(1)} stardates remaining.`] : []),
+    ...(game.realtime && !cd.cycles ? ['Free command; does not use the shared cycle.'] : []),
     ...(unavailable ? [unavailable] : ['Ready for this target.']),
   ];
   const actor = getShip(game, game.playerShipId);
@@ -777,8 +845,11 @@ export const updateTargetReadiness = (game, view = {}) => {
   }
   const cycle = document.querySelector('#menu-command-cycle');
   if (cycle && game.realtime) {
-    const remaining = Math.max(0, (game.readyAt?.[actor?.id] ?? 0) - simTimeOf(game));
-    cycle.textContent = remaining > 0 ? `Shared command cycle: ${remaining.toFixed(1)} stardates remaining. Scans are free.` : 'Shared command cycle ready. Scans are free.';
+    const now = simTimeOf(game);
+    const remaining = Math.max(0, realtimeCooldownFor(game, 'phasers', actor?.id).readyAt - now);
+    const utilRemaining = Math.max(0, realtimeCooldownFor(game, 'shields', actor?.id).readyAt - now);
+    const utilNote = utilRemaining > 0 ? ` Utility cycle: ${utilRemaining.toFixed(1)} stardates remaining.` : '';
+    cycle.textContent = (remaining > 0 ? `Shared command cycle: ${remaining.toFixed(1)} stardates remaining. Scans are free.` : 'Shared command cycle ready. Scans are free.') + utilNote;
   }
   for (const button of document.querySelectorAll?.('[data-ship-command]') ?? []) {
     const type = button.dataset.shipCommand === 'tractor-direct' ? 'tractor' : button.dataset.shipCommand;
@@ -792,15 +863,50 @@ export const updateTargetReadiness = (game, view = {}) => {
     button.disabled = !result.available || Boolean(view.playbackLocked);
     const reason = document.getElementById?.(button.getAttribute('aria-describedby'));
     if (reason) reason.textContent = result.text;
+    const qBtn = button.parentElement?.querySelector?.('[data-queue-command]');
+    if (qBtn) {
+      const canQueue = Boolean(
+        game.realtime
+        && !view.battlePaused
+        && !view.playbackLocked
+        && !isSpectator(game)
+        && (result.reasonCode === 'cooldown' || (view.paused && result.available)),
+      );
+      qBtn.hidden = !canQueue;
+      qBtn.disabled = !canQueue;
+    }
   }
   for (const button of document.querySelectorAll?.('[data-command]') ?? []) {
-    if (!targetedCommands.has(button.dataset.command) && button.dataset.command !== 'sensor-ping') continue;
-    const result = actionAvailability(game, { type: button.dataset.command });
+    const cmd = button.dataset.command;
+    const cd = realtimeCooldownFor(game, cmd);
+    const isTracked = targetedCommands.has(cmd) || cmd === 'sensor-ping' || (game.realtime && cd.cycles);
+    if (!isTracked) continue;
+    if (!targetedCommands.has(cmd) && cmd !== 'sensor-ping') {
+      const cycling = cd.cycles && cd.readyAt > simTimeOf(game);
+      button.disabled = cycling || Boolean(view.battlePaused) || Boolean(view.playbackLocked) || isSpectator(game) || Boolean(game.outcome) || game.phase !== 'player';
+      const reason = document.getElementById?.(`command-${cmd}-reason`);
+      if (reason) {
+        reason.textContent = view.battlePaused
+          ? 'Resolving orders — command unavailable.'
+          : cycling
+            ? `${actor?.name ?? 'Your ship'} is still cycling — ready again at stardate ${Math.floor(cd.readyAt) + 1}.`
+            : '';
+        reason.hidden = !reason.textContent;
+      }
+      const qBtn = button.parentElement?.querySelector?.('[data-queue-command]');
+      if (qBtn) {
+        const canQueue = Boolean(game.realtime && !view.battlePaused && !view.playbackLocked && !isSpectator(game) && !game.outcome && (cycling || view.paused));
+        qBtn.hidden = !canQueue;
+        qBtn.disabled = !canQueue;
+      }
+      continue;
+    }
+    const result = actionAvailability(game, { type: cmd });
     const unavailable = !result.available && !result.requiresTarget;
     button.disabled = unavailable || Boolean(view.battlePaused) || Boolean(view.playbackLocked) || isSpectator(game);
-    const reason = document.getElementById?.(`command-${button.dataset.command}-reason`);
+    const reason = document.getElementById?.(`command-${cmd}-reason`);
     if (reason) {
-      const pingAlreadyShown = button.dataset.command === 'sensor-ping' && isSensorPingActive(game, actor);
+      const pingAlreadyShown = cmd === 'sensor-ping' && isSensorPingActive(game, actor);
       reason.textContent = view.battlePaused
         ? 'Resolving orders — command unavailable.'
         : (isSpectator(game) || view.playbackLocked || pingAlreadyShown)
@@ -833,13 +939,16 @@ const shipMenu = (game, actor, ship, view = {}) => {
   const own = ship.id === actor?.id;
   const friendlyActive = isActive(ship) && ship.faction === actor?.faction;
   const captain = game.reimagined && game.scanned?.[ship.id] && !isDrone(ship) ? ship.captain : null;
-  const remaining = Math.max(0, (game.readyAt?.[actor?.id] ?? 0) - simTimeOf(game));
+  const now = simTimeOf(game);
+  const remaining = Math.max(0, realtimeCooldownFor(game, 'phasers', actor?.id).readyAt - now);
+  const utilRemaining = Math.max(0, realtimeCooldownFor(game, 'shields', actor?.id).readyAt - now);
+  const utilCycleNote = utilRemaining > 0 ? ` Utility cycle: ${utilRemaining.toFixed(1)} stardates remaining.` : '';
   const traitLine = traitBadgeHtml(game, ship);
   const lines = [
     `${factionBadgeHtml(ship.faction)} ${escapeJournal(ship.className.toLowerCase())} · ${escapeJournal(ship.status)}`,
     ...(traitLine ? [traitLine] : []),
     `<span id="menu-target-distance">${own ? 'your command ship' : `${distance(actor, ship).toFixed(1)} away`}</span> · shields ${ship.shields} · crew ${ship.crew} · reported stardate ${(simTimeOf(game) + 1).toFixed(1)}`,
-    ...(game.realtime ? [`<span id="menu-command-cycle">${remaining > 0 ? `Shared command cycle: ${remaining.toFixed(1)} stardates remaining. Scans are free.` : 'Shared command cycle ready. Scans are free.'}</span>`] : []),
+    ...(game.realtime ? [`<span id="menu-command-cycle">${remaining > 0 ? `Shared command cycle: ${remaining.toFixed(1)} stardates remaining. Scans are free.` : 'Shared command cycle ready. Scans are free.'}${utilCycleNote}</span>`] : []),
     ...(captain ? [`Captain ${escapeJournal(captain)}${isAce(ship) ? ` · an ace, ${ship.kills} kills` : ''}`] : []),
     ...(game.reimagined && isDrone(ship) ? [`Unmanned fighter drone of the ${escapeJournal(getShip(game, ship.droneOf)?.name ?? 'fleet')} · no crew, never boarded`] : []),
     ...(game.reimagined && isActive(ship) && ship.faction !== actor?.faction && !isNeutral(ship)
@@ -863,6 +972,7 @@ const shipMenu = (game, actor, ship, view = {}) => {
       ? [`Prize of war — taken from the ${escapeJournal(ship.prize.from)} at stardate ${ship.prize.turn}; prize crew ${ship.crew}/${crewCapacity(ship)}${ship.crew < crewCapacity(ship) * PRIZE.manningFloor ? ' — under-manned, engines and guns degraded' : ''}`]
       : []),
   ];
+  const inlineQueueable = new Set(['phasers', 'photons', 'spread', 'ion', 'tractor', 'tow-start', 'tow-release']);
   const commands = menuCommands(game, actor, ship)
     .map(([type, label]) => {
       const slingshot = type === 'tow-slingshot';
@@ -874,7 +984,19 @@ const shipMenu = (game, actor, ship, view = {}) => {
         ...(engineType === 'transport' ? { amount: 1 } : {}),
       }, { arcPreview: false, compact: true });
       const id = `menu-${type}-reason`;
-      return `<div class="command-control" data-console-key="menu-${type}"><button data-ship-command="${slingshot ? 'tow-start' : type}"${slingshot ? ' data-ship-slingshot="true"' : ''} data-ship-target="${escapeJournal(ship.id)}" aria-describedby="${id}"${!result.available ? ' disabled' : ''}>${escapeJournal(label)}</button><span id="${id}" class="action-explanation">${escapeJournal(result.text)}</span></div>`;
+      const showQueueBtn = Boolean(
+        game.realtime
+        && type !== 'tractor-direct'
+        && inlineQueueable.has(engineType)
+        && !view.battlePaused
+        && !view.playbackLocked
+        && !isSpectator(game)
+        && (result.reasonCode === 'cooldown' || (view.paused && result.available)),
+      );
+      const queueBtn = game.realtime && type !== 'tractor-direct' && inlineQueueable.has(engineType)
+        ? `<button type="button" class="secondary tiny queue-inline-btn" data-queue-command="${engineType}" data-queue-target="${escapeJournal(ship.id)}"${slingshot ? ' data-queue-slingshot="true"' : ''} title="Queue as follow-up order once cycle finishes"${showQueueBtn ? '' : ' hidden disabled'}>Queue</button>`
+        : '';
+      return `<div class="command-control" data-console-key="menu-${type}"><div class="command-control-row"><button data-ship-command="${slingshot ? 'tow-start' : type}"${slingshot ? ' data-ship-slingshot="true"' : ''} data-ship-target="${escapeJournal(ship.id)}" aria-describedby="${id}"${!result.available ? ' disabled' : ''}>${escapeJournal(label)}</button>${queueBtn}</div><span id="${id}" class="action-explanation">${escapeJournal(result.text)}</span></div>`;
     })
     .join('');
   let orders = '';
@@ -1231,7 +1353,9 @@ const renderMinimap = (game, win, isVisible, view = {}) => {
     .map((feature) => {
       // A held relay wears its holder's faction colors on the minimap too (round 16).
       const holder = feature.type === 'relay' ? game.held?.[feature.id] ?? null : null;
-      return `<span class="mini-terrain ${feature.type}${holder ? ` ${holder}` : ''}" style="--mx:${frac(feature.x)};--my:${frac(feature.y)};--mr:${frac(feature.radius)}" aria-hidden="true"></span>`;
+      const radius = effectiveFeatureRadius(game, feature);
+      const surged = feature.type === 'ion-storm' && Boolean(game.volatileSpace && game.solarFlare?.active);
+      return `<span class="mini-terrain ${feature.type}${holder ? ` ${holder}` : ''}${surged ? ' flare-surged' : ''}" style="--mx:${frac(feature.x)};--my:${frac(feature.y)};--mr:${frac(radius)}" aria-hidden="true"></span>`;
     })
     .join('');
   const miniOffsets = fanOutOffsets(game.ships.filter(isVisible), { spacing: 12, maxRadius: 24 });
@@ -1469,9 +1593,23 @@ export const renderGame = (game, view = {}) => {
     scale.textContent = `${bar.units} units`;
     scale.style?.setProperty('width', `${bar.percent}%`);
   }
-  document.querySelector('#mode-readout').textContent = game.operation ? 'REIMAGINED OPERATION' : game.reimagined
+  const modeBase = game.operation ? 'REIMAGINED OPERATION' : game.reimagined
     ? (scenarioFor(game).id === 'annihilation' ? 'REIMAGINED WAR' : `REIMAGINED · ${scenarioFor(game).title.toUpperCase()}`)
     : '';
+  document.querySelector('#mode-readout').textContent = modeBase && game.volatileSpace ? `${modeBase} · VOLATILE` : modeBase;
+  const flareBanner = document.querySelector('#solar-flare-banner');
+  if (flareBanner) {
+    const flare = game.volatileSpace && !game.outcome ? game.solarFlare : null;
+    const showFlare = Boolean(flare && flare.phase !== 'calm');
+    flareBanner.hidden = !showFlare;
+    flareBanner.classList?.toggle?.('flare-active', Boolean(flare?.active));
+    flareBanner.classList?.toggle?.('flare-warning', Boolean(flare && flare.phase === 'warning'));
+    flareBanner.textContent = !showFlare
+      ? ''
+      : flare.active
+        ? `SOLAR FLARE ACTIVE · Shield regen paused · Ion storms +${flare.stormExpand ?? 4}u`
+        : `SOLAR FLARE IN ${flare.turnsUntil} SD (SD ${flare.nextTurn}) · Shield regen will pause · Ion storms +4u`;
+  }
   renderMapLegend(game, view.shipArt);
   const coords = document.querySelector('#map-coords');
   if (coords) {
@@ -1529,14 +1667,16 @@ export const renderGame = (game, view = {}) => {
   // beyond mapper range it fades to TERRAIN.faintOpacity — you can always route by
   // the field's shape, but the mapper and the sensors sink sharpen the picture.
   const terrainHtml = (game.terrain ?? []).map((feature, index) => {
-    const crisp = !actorActive || distance(actor, feature) <= mapperRange + feature.radius;
+    const radius = effectiveFeatureRadius(game, feature);
+    const surged = feature.type === 'ion-storm' && Boolean(game.volatileSpace && game.solarFlare?.active);
+    const crisp = !actorActive || distance(actor, feature) <= mapperRange + radius;
     const label = feature.type.replace('-', ' ');
     // A held relay node wears its holder's colors as a ring (round 16); ownership
     // is public knowledge — every alliance can see who holds the objectives.
     const holder = feature.type === 'relay' ? game.held?.[feature.id] ?? null : null;
-    const title = holder ? `${label} — held by the ${holder}` : label;
+    const title = holder ? `${label} — held by the ${holder}` : surged ? `${label} — Solar Flare surge (+${game.solarFlare.stormExpand ?? 4}u)` : label;
     const variety = feature.type === 'relay' ? '' : terrainTransformVars(feature);
-    return `<div class="terrain ${feature.type}${holder ? ` ${holder}` : ''}" style="--x:${pct(feature.x)};--y:${pct(feature.y)};--d:${pct(2 * feature.radius)}%;--o:${crisp ? 1 : TERRAIN.faintOpacity};--edge:${view.terrainBoundaries !== false ? 0.8 : 0.3}${variety}" title="${escapeJournal(title)}" aria-hidden="true" data-terrain-id="${escapeJournal(feature.id ?? index)}">${terrainMaterial(feature, win, game.reimagined && view.terrainArt !== 'simple')}${stormCore(feature)}</div>`;
+    return `<div class="terrain ${feature.type}${holder ? ` ${holder}` : ''}${surged ? ' flare-surged' : ''}" style="--x:${pct(feature.x)};--y:${pct(feature.y)};--d:${pct(2 * radius)}%;--o:${crisp ? 1 : TERRAIN.faintOpacity};--edge:${view.terrainBoundaries !== false ? 0.8 : 0.3}${variety}" title="${escapeJournal(title)}" aria-hidden="true" data-terrain-id="${escapeJournal(feature.id ?? index)}">${terrainMaterial(feature, win, game.reimagined && view.terrainArt !== 'simple')}${stormCore(feature)}</div>`;
   }).join('');
 
   // Stack declutter (play-test retune 27c, widened in the readability pass):
@@ -1746,11 +1886,14 @@ export const renderGame = (game, view = {}) => {
   const availableCommands = commandList(game, actor);
   const acted = !game.realtime ? (game.playerActed ?? {}) : {};
   const primary = new Set(['move', 'shields', 'phasers', 'photons', 'spread', 'ion', 'disengage', 'pass', 'autopilot']);
+  const consoleQueueable = new Set(['shields', 'launch']);
   const button = ([type, label, key]) => {
     const moveSpent = Boolean(acted.move && ['move', 'disengage'].includes(type));
     const volleySpent = Boolean(acted.volley && ['phasers', 'photons', 'spread', 'ion'].includes(type));
     const slotSpent = moveSpent || volleySpent;
     const immobileRefusal = ['move', 'disengage', 'hyperspace'].includes(type) && isImmovable(actor);
+    const cd = game.realtime ? realtimeCooldownFor(game, type) : null;
+    const rtCycling = Boolean(cd?.cycles && cd.readyAt > simTimeOf(game));
     const result = targetedCommands.has(type) || (towPair && ['autopilot', 'hyperspace', 'disengage'].includes(type)) ? actionAvailability(game, { type }) : null;
     const reason = view.battlePaused
       ? 'Resolving orders — command unavailable.'
@@ -1764,10 +1907,12 @@ export const renderGame = (game, view = {}) => {
               ? `${actor.name} is an immobile starbase.`
               : result && !result.available && !result.requiresTarget
                 ? (result.reasonCode === 'tow-attached' ? 'Release tow first.' : result.reason)
-                : '';
+                : !result && rtCycling
+                  ? `${actor?.name ?? 'Your ship'} is still cycling — ready again at stardate ${Math.floor(cd.readyAt) + 1}.`
+                  : '';
     const disabled = game.phase !== 'player' || game.outcome || isSpectator(game) || view.battlePaused || view.playbackLocked || slotSpent || Boolean(reason);
     const id = `command-${type}-reason`;
-    const described = Boolean(result || immobileRefusal || slotSpent);
+    const described = Boolean(result || immobileRefusal || slotSpent || (game.realtime && cd?.cycles));
     const displayLabel = game.realtime && type === 'pass'
       ? 'Hold position'
       : game.realtime && type === 'autopilot'
@@ -1775,7 +1920,23 @@ export const renderGame = (game, view = {}) => {
         : slotSpent
           ? `${label} — spent`
           : label;
-    return `<div class="command-control${slotSpent ? ' slot-spent' : ''}" data-console-key="command-${type}"><button data-command="${type}" ${disabled ? 'disabled' : ''}${described ? ` aria-describedby="${id}"` : ''}>${displayLabel}<kbd>${key}</kbd></button>${described ? `<span id="${id}" class="action-explanation"${reason ? '' : ' hidden'}>${escapeJournal(reason)}</span>` : ''}</div>`;
+    const canQueueHere = Boolean(
+      game.realtime
+      && consoleQueueable.has(type)
+      && !game.outcome
+      && !isSpectator(game)
+      && !view.battlePaused
+      && !view.playbackLocked
+      && !view.replayMode
+      && rtCycling,
+    );
+    const queueBtn = canQueueHere
+      ? `<button type="button" class="secondary tiny queue-inline-btn" data-queue-command="${type}" title="Queue ${escapeJournal(label)} as follow-up order">Queue</button>`
+      : '';
+    const inner = queueBtn
+      ? `<div class="command-control-row"><button data-command="${type}" ${disabled ? 'disabled' : ''}${described ? ` aria-describedby="${id}"` : ''}>${displayLabel}<kbd>${key}</kbd></button>${queueBtn}</div>`
+      : `<button data-command="${type}" ${disabled ? 'disabled' : ''}${described ? ` aria-describedby="${id}"` : ''}>${displayLabel}<kbd>${key}</kbd></button>`;
+    return `<div class="command-control${slotSpent ? ' slot-spent' : ''}" data-console-key="command-${type}">${inner}${described ? `<span id="${id}" class="action-explanation"${reason ? '' : ' hidden'}>${escapeJournal(reason)}</span>` : ''}</div>`;
   };
   const gridOf = (list) => `<div class="command-grid">${list.map(button).join('')}</div>`;
   const releaseReady = actionAvailability(game, { type: 'tow-release' }).available && !view.battlePaused && !view.playbackLocked;
@@ -1831,6 +1992,7 @@ export const renderGame = (game, view = {}) => {
       ${damagedPills ? `<div class="damaged-systems" role="group" aria-label="Damaged systems">${damagedPills}</div>` : ''}
     </div>
     <p id="command-readiness" class="console-readiness">${readinessHtml(game, view)}</p>
+    ${queuedActionBarHtml(game, view)}
     ${isSpectator(game) && !game.outcome && !view.playbackLocked
       ? '<div class="spectator-actions" data-console-key="spectator-actions"><button type="button" id="skip-war-end" data-spectator-action="skip-end" class="secondary tiny">Skip to war end</button></div>'
       : ''}

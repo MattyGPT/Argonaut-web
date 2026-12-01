@@ -207,3 +207,59 @@ test('an empty chronicle still composes, and says so rather than inventing a war
   assert.equal(recordChronicle(createChronicle({}), null).entries.length, 0);
   assert.equal(composeChronicle(null, {}).sections.length > 0, true, 'a null chronicle still composes safely');
 });
+
+test('Memorable moments honor snapshotKnowledge mid-war and declassify post-war, alongside the verifiable War Score Card', () => {
+  const game = createGame({ seed: 's5-chron-moments', reimagined: true });
+  let chronicle = createChronicle({ seed: game.seed, battleId: 'b-m1', rulesRevision: 'rules-test' });
+  const observedCapture = {
+    kind: 'capture',
+    battleId: 'b-m1',
+    eventId: 'b-m1:e1',
+    simTime: 3,
+    actorId: 'fed-flagship',
+    targetId: 'axis-cruiser-1',
+    actor: { id: 'fed-flagship', name: 'Argo', faction: 'Federation', className: 'Battle Cruiser' },
+    target: { id: 'axis-cruiser-1', name: 'Fang', faction: 'Axis', className: 'Cruiser' },
+    payload: { fromFaction: 'Axis', toFaction: 'Federation' },
+    knowledge: { ownAction: true, observerActive: true, radioIntegrity: 1, actor: { own: true, visible: true }, target: { visible: true } },
+  };
+  const hiddenCapture = {
+    kind: 'capture',
+    battleId: 'b-m1',
+    eventId: 'b-m1:e2',
+    simTime: 5,
+    actorId: 'bloc-flagship',
+    targetId: 'cabal-cruiser-1',
+    actor: { id: 'bloc-flagship', name: 'Vanguard', faction: 'Bloc', className: 'Battle Cruiser' },
+    target: { id: 'cabal-cruiser-1', name: 'Shade', faction: 'Cabal', className: 'Cruiser' },
+    payload: { fromFaction: 'Cabal', toFaction: 'Bloc' },
+    knowledge: { ownAction: false, observerActive: true, radioIntegrity: 1, actor: { visible: false }, target: { visible: false } },
+  };
+  chronicle = recordChronicle(chronicle, [observedCapture, hiddenCapture]);
+
+  // Mid-war (no outcome): only observed moments appear; hidden fog-of-war capture stays omitted.
+  const midWar = composeChronicle(chronicle, { game });
+  assert.ok(midWar.moments.some((m) => m.shipIds.includes('axis-cruiser-1')), 'observed prize capture surfaces mid-war');
+  assert.ok(!midWar.moments.some((m) => m.shipIds.includes('cabal-cruiser-1')), 'unobserved fog-of-war moment never leaks mid-war');
+  assert.ok(section(midWar, 'moments'), 'Memorable moments section renders when highlights exist');
+  assert.ok(midWar.score && /^[SABCD]$/.test(midWar.score.grade), 'verifiable War Score Card grade is composed');
+  assert.ok(midWar.score.checksum && midWar.score.challengeCode, 'score card includes checksum and challenge code');
+
+  // Post-war (outcome set): Tier-D declassification reveals the hidden highlight stamped [Declassified].
+  const postWar = composeChronicle(chronicle, {
+    game: { ...game, outcome: { kind: 'federation-win', message: 'Federation wins.' } },
+  });
+  const declassified = postWar.moments.find((m) => m.shipIds.includes('cabal-cruiser-1'));
+  assert.ok(declassified && declassified.declassified === true, 'post-war declassification uncovers hidden highlight');
+  assert.ok(section(postWar, 'moments').lines.some((line) => line.includes('[Declassified]')), 'declassified line is explicitly tagged');
+  assert.match(chronicleText(postWar), /MEMORABLE MOMENTS/);
+
+  // Round-trip restore preserves momentRecords and tolerates older saves lacking momentRecords.
+  const identity = { seed: chronicle.seed, battleId: chronicle.battleId, rulesRevision: chronicle.rulesRevision };
+  const restored = restoreChronicle(JSON.parse(JSON.stringify(chronicle)), identity);
+  assert.equal(restored.momentRecords.length, chronicle.momentRecords.length);
+  const legacy = JSON.parse(JSON.stringify(chronicle));
+  delete legacy.momentRecords;
+  const restoredLegacy = restoreChronicle(legacy, identity);
+  assert.deepEqual(restoredLegacy.momentRecords, []);
+});
