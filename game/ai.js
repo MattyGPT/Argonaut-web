@@ -274,10 +274,35 @@ const suicideRun = (game, actor, doctrine, enemies) => {
   return { type: 'self-destruct' };
 };
 
+const STRATEGY_STATION_CACHE = new WeakMap();
+
+const strategyCacheFor = (game) => {
+  const ships = game?.ships;
+  if (!Array.isArray(ships)) return null;
+  let entry = STRATEGY_STATION_CACHE.get(ships);
+  if (!entry || entry.terrain !== game.terrain || entry.strategies !== game.strategies || entry.reimagined !== game.reimagined) {
+    entry = {
+      terrain: game.terrain,
+      strategies: game.strategies,
+      reimagined: game.reimagined,
+      relays: null,
+      byFaction: new Map(),
+    };
+    STRATEGY_STATION_CACHE.set(ships, entry);
+  }
+  return entry;
+};
+
 /** Relay nodes on the field, in a stable order (engagement-shape slice 1). */
-const relaysOf = (game) => (game.terrain ?? [])
-  .filter((feature) => feature.type === 'relay')
-  .sort((a, b) => a.id.localeCompare(b.id));
+const relaysOf = (game) => {
+  const entry = strategyCacheFor(game);
+  if (entry?.relays) return entry.relays;
+  const relays = (game.terrain ?? [])
+    .filter((feature) => feature.type === 'relay')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  if (entry) entry.relays = relays;
+  return relays;
+};
 
 /**
  * Where a hull stations when its alliance drew `relays` (engagement-shape
@@ -295,28 +320,32 @@ export const strategyStation = (game, actor) => {
   if (strategyFor(game, actor.faction) !== 'relays') return null;
   const relays = relaysOf(game);
   if (relays.length === 0) return null;
-  const wing = game.ships
-    .filter((ship) => isActive(ship) && ship.faction === actor.faction && !isDrone(ship) && !isImmovable(ship))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const per = Math.min(STRATEGY.maxGarrison, Math.max(1, Math.floor(wing.length / (relays.length + 1))));
-  const counts = relays.map(() => 0);
-  for (const [index, ship] of wing.entries()) {
-    const slot = index % (relays.length + 1);
-    if (slot === 0) continue;
-    const relayIndex = slot - 1;
-    if (counts[relayIndex] >= per) continue;
-    if (ship.id !== actor.id) {
+  const entry = strategyCacheFor(game);
+  let posts = entry?.byFaction.get(actor.faction);
+  if (!posts) {
+    posts = new Map();
+    const wing = game.ships
+      .filter((ship) => isActive(ship) && ship.faction === actor.faction && !isDrone(ship) && !isImmovable(ship))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const per = Math.min(STRATEGY.maxGarrison, Math.max(1, Math.floor(wing.length / (relays.length + 1))));
+    const counts = relays.map(() => 0);
+    for (let index = 0; index < wing.length; index += 1) {
+      const slot = index % (relays.length + 1);
+      if (slot === 0) continue;
+      const relayIndex = slot - 1;
+      if (counts[relayIndex] >= per) continue;
+      const relay = relays[relayIndex];
+      const angle = (counts[relayIndex] * 2 * Math.PI) / per;
+      posts.set(wing[index].id, {
+        x: relay.x + Math.cos(angle) * relay.radius * STRATEGY.postFraction,
+        y: relay.y + Math.sin(angle) * relay.radius * STRATEGY.postFraction,
+      });
       counts[relayIndex] += 1;
-      continue;
     }
-    const relay = relays[relayIndex];
-    const angle = (counts[relayIndex] * 2 * Math.PI) / per;
-    return {
-      x: relay.x + Math.cos(angle) * relay.radius * STRATEGY.postFraction,
-      y: relay.y + Math.sin(angle) * relay.radius * STRATEGY.postFraction,
-    };
+    entry?.byFaction.set(actor.faction, posts);
   }
-  return null;
+  const post = posts.get(actor.id);
+  return post ? { x: post.x, y: post.y } : null;
 };
 
 /**

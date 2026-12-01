@@ -214,12 +214,16 @@ const consequenceMilestones = (game, actor, target, consequences, cause, details
   return next;
 };
 
-const resolvedWeapon = (game, actor, target, weapon, outcome, details = {}) => consequenceMilestones(emitBattleRecord(game, {
-  kind: 'weapon-resolution', actor, target,
-  payload: { weapon, result: outcome, ...details },
-}), actor, target, details.consequences, weapon);
+const resolvedWeapon = (game, actor, target, weapon, outcome, details = {}) => {
+  if (!game.battleRecordState) return game;
+  return consequenceMilestones(emitBattleRecord(game, {
+    kind: 'weapon-resolution', actor, target,
+    payload: { weapon, result: outcome, ...details },
+  }), actor, target, details.consequences, weapon);
+};
 
 const resolvedDamage = (game, actor, before, after, cause, details = {}) => {
+  if (!game.battleRecordState) return game;
   const consequences = shipConsequences(before, after);
   const context = battleActionOf(game);
   const creditedActor = context?.ordnanceId ? context.actor : actor;

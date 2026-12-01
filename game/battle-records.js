@@ -9,14 +9,52 @@ import { createRng } from './rng.js';
 
 const COLLECTOR = Symbol('battle resolution collector');
 const ACTION = Symbol('battle action context');
-const copy = (value) => value == null ? value : structuredClone(value);
-const freeze = (value) => {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    Object.values(value).forEach(freeze);
-    Object.freeze(value);
+const FROZEN = new WeakSet();
+const SHIP_SNAPSHOTS = new WeakSet();
+
+const clonePlain = (value) => {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) out[i] = clonePlain(value[i]);
+    return out;
   }
+  const out = {};
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) out[key] = clonePlain(value[key]);
+  }
+  return out;
+};
+
+const cloneAndFreeze = (value) => {
+  if (value === null || typeof value !== 'object') return value;
+  if (FROZEN.has(value)) return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) out[i] = cloneAndFreeze(value[i]);
+    Object.freeze(out);
+    FROZEN.add(out);
+    return out;
+  }
+  const out = {};
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) out[key] = cloneAndFreeze(value[key]);
+  }
+  Object.freeze(out);
+  FROZEN.add(out);
+  return out;
+};
+
+const markFrozen = (value) => {
+  Object.freeze(value);
+  FROZEN.add(value);
   return value;
 };
+
+const EMPTY_PAYLOAD = markFrozen({});
+const STANDARD_DETAIL_KEYS = new Set(['kind', 'actor', 'target', 'payload', 'knowledge', 'simTime', 'actionId', 'source', 'ordnanceId']);
+
+const copy = (value) => (value == null ? value : clonePlain(value));
 const timeOf = (game) => game.simTime ?? (game.turn ?? 1) - 1;
 
 /**
@@ -54,29 +92,98 @@ export const enableBattleRecords = (game, { battleId } = {}) => {
 };
 
 /** Frozen historical identity, accepting either a hull or an existing snapshot. */
-export const snapshotShip = (ship) => ship ? freeze(copy(Object.fromEntries(
-  ['id', 'name', 'faction', 'className', 'captain', 'status', 'x', 'y'].filter((key) => ship[key] !== undefined).map((key) => [key, ship[key]]),
-))) : null;
+export const snapshotShip = (ship) => {
+  if (!ship) return null;
+  if (SHIP_SNAPSHOTS.has(ship)) return ship;
+  const out = {};
+  if (ship.id !== undefined) out.id = ship.id;
+  if (ship.name !== undefined) out.name = ship.name;
+  if (ship.faction !== undefined) out.faction = ship.faction;
+  if (ship.className !== undefined) out.className = ship.className;
+  if (ship.captain !== undefined) out.captain = ship.captain;
+  if (ship.status !== undefined) out.status = ship.status;
+  if (ship.x !== undefined) out.x = ship.x;
+  if (ship.y !== undefined) out.y = ship.y;
+  markFrozen(out);
+  SHIP_SNAPSHOTS.add(out);
+  return out;
+};
 
-const condition = (ship) => ship ? Object.fromEntries(
-  ['shields', 'crew', 'systems', 'arcs', 'status', 'faction', 'x', 'y', 'tractorBy', 'kills', 'shotsFired', 'shotsTaken', 'dest', 'tow'].filter((key) => ship[key] !== undefined).map((key) => [key,
-    key === 'tow' && ship.tow ? copy(Object.fromEntries(Object.entries(ship.tow).filter(([name]) => name !== 'causal'))) : copy(ship[key])]),
-) : null;
+const cloneFlat = (obj) => {
+  if (obj == null || typeof obj !== 'object') return obj;
+  if (FROZEN.has(obj)) return obj;
+  return Object.freeze({ ...obj });
+};
+
+const cloneTow = (tow) => {
+  if (tow == null || typeof tow !== 'object') return tow;
+  const out = {};
+  for (const key in tow) {
+    if (key !== 'causal' && Object.hasOwn(tow, key)) out[key] = cloneAndFreeze(tow[key]);
+  }
+  return Object.freeze(out);
+};
+
+const condition = (ship) => {
+  if (!ship) return null;
+  const out = {};
+  if (ship.shields !== undefined) out.shields = ship.shields;
+  if (ship.crew !== undefined) out.crew = ship.crew;
+  if (ship.systems !== undefined) out.systems = cloneFlat(ship.systems);
+  if (ship.arcs !== undefined) out.arcs = cloneFlat(ship.arcs);
+  if (ship.status !== undefined) out.status = ship.status;
+  if (ship.faction !== undefined) out.faction = ship.faction;
+  if (ship.x !== undefined) out.x = ship.x;
+  if (ship.y !== undefined) out.y = ship.y;
+  if (ship.tractorBy !== undefined) out.tractorBy = ship.tractorBy;
+  if (ship.kills !== undefined) out.kills = ship.kills;
+  if (ship.shotsFired !== undefined) out.shotsFired = ship.shotsFired;
+  if (ship.shotsTaken !== undefined) out.shotsTaken = ship.shotsTaken;
+  if (ship.dest !== undefined) out.dest = cloneFlat(ship.dest);
+  if (ship.tow !== undefined) out.tow = ship.tow ? cloneTow(ship.tow) : ship.tow;
+  return Object.freeze(out);
+};
+
+const DELTA_SCALARS = ['shields', 'crew', 'x', 'y', 'kills', 'shotsFired', 'shotsTaken'];
+const DELTA_MAPS = ['systems', 'arcs'];
 
 /** Actual before/after facts; signed deltas mean after minus before. No rolls. */
 export const shipConsequences = (before, after) => {
   const from = condition(before);
   const to = condition(after);
   const delta = {};
-  for (const key of ['shields', 'crew', 'x', 'y', 'kills', 'shotsFired', 'shotsTaken']) {
+  for (let i = 0; i < DELTA_SCALARS.length; i += 1) {
+    const key = DELTA_SCALARS[i];
     if (Number.isFinite(from?.[key]) && Number.isFinite(to?.[key])) delta[key] = to[key] - from[key];
   }
-  for (const key of ['systems', 'arcs']) {
-    if (from?.[key] || to?.[key]) delta[key] = Object.fromEntries([...new Set([...Object.keys(from?.[key] ?? {}), ...Object.keys(to?.[key] ?? {})])]
-      .map((name) => [name, (to?.[key]?.[name] ?? 0) - (from?.[key]?.[name] ?? 0)]));
+  for (let i = 0; i < DELTA_MAPS.length; i += 1) {
+    const key = DELTA_MAPS[i];
+    const fromMap = from?.[key];
+    const toMap = to?.[key];
+    if (fromMap || toMap) {
+      const diff = {};
+      if (fromMap) {
+        for (const name in fromMap) {
+          if (Object.hasOwn(fromMap, name)) diff[name] = (toMap?.[name] ?? 0) - fromMap[name];
+        }
+      }
+      if (toMap) {
+        for (const name in toMap) {
+          if (Object.hasOwn(toMap, name) && !Object.hasOwn(diff, name)) diff[name] = toMap[name] - (fromMap?.[name] ?? 0);
+        }
+      }
+      delta[key] = Object.freeze(diff);
+    }
   }
-  return freeze({ before: from, after: to, delta });
+  Object.freeze(delta);
+  return markFrozen({ before: from, after: to, delta });
 };
+
+const GLOBAL_TERMINAL_KINDS = new Set(['destruction', 'surrender', 'battle-outcome', 'command-loss']);
+const OPERATION_TERMINAL_KINDS = new Set([
+  'hull-extracted', 'rescue-completed', 'rescue-lost', 'rescue-delayed', 'rescue-expired',
+  'operation-notice', 'operation-resolved', 'rescue-order', 'recovery-order', 'command-transfer',
+]);
 
 /** Event-time policy inputs, not a permission to persist the unrestricted record.
  * Own action, mapper visibility, scanning, radio contact/integrity and terminal
@@ -85,29 +192,30 @@ export const shipConsequences = (before, after) => {
 export const snapshotKnowledge = (game, { actor, target, kind } = {}) => {
   const observer = getShip(game, game.playerShipId);
   const active = isActive(observer);
+  const mapperRange = active ? sensorRange(game, observer, 'mapper') : 0;
   const shipKnowledge = (ship) => {
     if (!ship) return null;
     // Attribution may be a saved launch snapshot. Observation must use this
     // event's actual hull position/allegiance, never that historical snapshot.
     const current = getShip(game, ship.id);
-    return {
+    return Object.freeze({
       id: ship.id,
       own: Boolean(current && current.id === game.playerShipId),
       friendly: Boolean(current && observer && current.faction === observer.faction),
       // Match the mapper's unrestricted view when no active command remains.
       // A hull absent from this battlefield has no inferred current sighting.
-      visible: Boolean(current && (!active || current.id === observer.id || (distance(observer, current) <= sensorRange(game, observer, 'mapper') && !nebulaHides(game, observer, current)))),
+      visible: Boolean(current && (!active || current.id === observer.id || (distance(observer, current) <= mapperRange && !nebulaHides(game, observer, current)))),
       scanned: Boolean(game.scanned?.[ship.id]),
       radioContact: Boolean(current && active && inRadioContact(game, observer, current)),
-    };
+    });
   };
-  return freeze({
+  return markFrozen({
     observedAt: timeOf(game), observer: snapshotShip(observer), observerActive: active, spectator: isSpectator(game),
     radioIntegrity: observer ? radioIntegrity(observer) : 0,
     ownAction: actor?.id === game.playerShipId,
     actor: shipKnowledge(actor), target: shipKnowledge(target),
-    globalTerminal: ['destruction', 'surrender', 'battle-outcome', 'command-loss'].includes(kind)
-      || Boolean(game.operation && ['hull-extracted', 'rescue-completed', 'rescue-lost', 'rescue-delayed', 'rescue-expired', 'operation-notice', 'operation-resolved', 'rescue-order', 'recovery-order', 'command-transfer'].includes(kind)),
+    globalTerminal: GLOBAL_TERMINAL_KINDS.has(kind)
+      || Boolean(game.operation && OPERATION_TERMINAL_KINDS.has(kind)),
   });
 };
 
@@ -140,7 +248,14 @@ export const withBattleRecords = (game, resolve) => {
 export const allocateAction = (game, { actor, source = 'manual', command } = {}) => {
   if (!game.battleRecordState) return { game, action: null };
   const state = game.battleRecordState;
-  const action = freeze({ actionId: `${state.battleId}:a${state.nextAction}`, actor: snapshotShip(actor), source, command: copy(command), issuedAt: timeOf(game), issuingShipId: game.playerShipId });
+  const action = markFrozen({
+    actionId: `${state.battleId}:a${state.nextAction}`,
+    actor: snapshotShip(actor),
+    source,
+    command: cloneAndFreeze(command),
+    issuedAt: timeOf(game),
+    issuingShipId: game.playerShipId,
+  });
   return { game: { ...game, battleRecordState: { ...state, nextAction: state.nextAction + 1 } }, action };
 };
 
@@ -172,8 +287,10 @@ export const creditTowCollision = (game, cause, victim) => {
   if (!game.battleRecordState || !cause || victim.status !== 'destroyed' || victim.faction === cause.actor.faction) return game;
   const credits = game.battleRecordState.towCollisionCredits ?? [];
   if (credits.some((entry) => entry.target.id === victim.id)) return game;
-  const credit = freeze(copy({ actor: snapshotShip(cause.actor), target: snapshotShip(victim),
-    actionId: cause.actionId, source: cause.source, issuingShipId: cause.issuingShipId }));
+  const credit = markFrozen({
+    actor: snapshotShip(cause.actor), target: snapshotShip(victim),
+    actionId: cause.actionId, source: cause.source, issuingShipId: cause.issuingShipId,
+  });
   return { ...game, battleRecordState: { ...game.battleRecordState, towCollisionCredits: [...credits, credit] } };
 };
 
@@ -194,14 +311,29 @@ export const emitBattleRecord = (game, details) => {
   const action = battleActionOf(game);
   const actor = details.actor === undefined ? action?.actor ?? null : details.actor;
   const target = details.target ?? null;
-  const record = freeze(copy({
-    ...details,
-    battleId: state.battleId, eventId: `${state.battleId}:e${state.nextEvent}`, simTime: details.simTime ?? timeOf(game),
-    ...(action ? { actionId: action.actionId, source: action.source, ...(action.ordnanceId ? { ordnanceId: action.ordnanceId } : {}) } : {}),
-    ...(details.actionId !== undefined ? { actionId: details.actionId } : {}),
-    actor: snapshotShip(actor), target: snapshotShip(target), actorId: actor?.id ?? null, targetId: target?.id ?? null,
-    payload: details.payload ?? {}, knowledge: details.knowledge ?? snapshotKnowledge(game, { actor, target, kind: details.kind }),
-  }));
+  const record = {};
+  for (const key in details) {
+    if (Object.hasOwn(details, key)) {
+      const value = details[key];
+      record[key] = STANDARD_DETAIL_KEYS.has(key) ? value : cloneAndFreeze(value);
+    }
+  }
+  record.battleId = state.battleId;
+  record.eventId = `${state.battleId}:e${state.nextEvent}`;
+  record.simTime = details.simTime ?? timeOf(game);
+  if (action) {
+    record.actionId = action.actionId;
+    record.source = action.source;
+    if (action.ordnanceId) record.ordnanceId = action.ordnanceId;
+  }
+  if (details.actionId !== undefined) record.actionId = details.actionId;
+  record.actor = snapshotShip(actor);
+  record.target = snapshotShip(target);
+  record.actorId = actor?.id ?? null;
+  record.targetId = target?.id ?? null;
+  record.payload = details.payload ? cloneAndFreeze(details.payload) : EMPTY_PAYLOAD;
+  record.knowledge = details.knowledge ? cloneAndFreeze(details.knowledge) : snapshotKnowledge(game, { actor, target, kind: details.kind });
+  Object.freeze(record);
   game[COLLECTOR].push(record);
   return { ...game, battleRecordState: { ...state, nextEvent: state.nextEvent + 1 } };
 };

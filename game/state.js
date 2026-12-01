@@ -853,8 +853,11 @@ export const strongestFederation = (game, excludeId) => {
   return [...pool].sort((a, b) => (b.shields + b.crew) - (a.shields + a.crew) || a.id.localeCompare(b.id))[0];
 };
 
-const templateFor = (ship) => Object.values(SHIP_TEMPLATES)
-  .find((template) => template.className === ship?.className);
+const TEMPLATE_BY_CLASS = Object.freeze(Object.fromEntries(
+  Object.values(SHIP_TEMPLATES).map((template) => [template.className, template]),
+));
+
+const templateFor = (ship) => (ship?.className ? TEMPLATE_BY_CLASS[ship.className] : undefined);
 
 export const shieldCapacity = (ship) => templateFor(ship)?.shields ?? ship?.shields ?? 0;
 export const crewCapacity = (ship) => templateFor(ship)?.crew ?? ship?.crew ?? 0;
@@ -1058,9 +1061,15 @@ export const templateSystems = (ship) => {
  * where no node is ever held.
  */
 const relayPowerBonus = (game, ship) => {
-  if (!game?.held || !ship) return 0;
-  const nodes = (game.terrain ?? []).filter((feature) => feature.type === 'relay' && game.held[feature.id] === ship.faction);
-  return nodes.length * TERRAIN.relayPowerBonus;
+  const held = game?.held;
+  const terrain = game?.terrain;
+  if (!held || !ship || !terrain || terrain.length === 0) return 0;
+  let count = 0;
+  for (let i = 0; i < terrain.length; i += 1) {
+    const feature = terrain[i];
+    if (feature.type === 'relay' && held[feature.id] === ship.faction) count += 1;
+  }
+  return count * TERRAIN.relayPowerBonus;
 };
 
 /**
@@ -1074,7 +1083,8 @@ export const reactorOutput = (ship, game = null) => systemUnits(ship, 'reactor')
 const clampAllocation = (allocation, budget) => {
   const out = {};
   let spent = 0;
-  for (const sink of POWER_SINKS) {
+  for (let i = 0; i < POWER_SINKS.length; i += 1) {
+    const sink = POWER_SINKS[i];
     const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
     const value = Math.min(want, Math.max(0, budget - spent));
     out[sink] = value;
@@ -1083,8 +1093,30 @@ const clampAllocation = (allocation, budget) => {
   return out;
 };
 
+const allocatedSink = (allocation, budget, targetSink) => {
+  let spent = 0;
+  for (let i = 0; i < POWER_SINKS.length; i += 1) {
+    const sink = POWER_SINKS[i];
+    const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
+    const value = Math.min(want, Math.max(0, budget - spent));
+    if (sink === targetSink) return value;
+    spent += value;
+  }
+  return 0;
+};
+
 /** Clamp a requested allocation to a hull's reactor budget, relay bonus included. */
 export const clampPowerAllocation = (allocation, ship, game = null) => clampAllocation(allocation, reactorOutput(ship, game));
+
+const rawPowerSource = (game, ship) => {
+  const stored = game?.power?.[ship?.id];
+  if (stored) return stored;
+  if (game?.reimagined && ship && ship.id !== game.playerShipId) {
+    const profile = POWER.profiles?.[ship.faction];
+    if (profile) return profile;
+  }
+  return POWER.need;
+};
 
 /**
  * The allocation a hull is running: its stored one if the player set it, otherwise an
@@ -1093,16 +1125,7 @@ export const clampPowerAllocation = (allocation, ship, game = null) => clampAllo
  * default — each sink at its need, so an untouched hull runs every sink at 1.0x. The
  * result is always clamped to the hull's live reactor budget, so damage shrinks it.
  */
-export const powerAllocation = (game, ship) => {
-  const budget = reactorOutput(ship, game);
-  const stored = game?.power?.[ship?.id];
-  if (stored) return clampAllocation(stored, budget);
-  if (game?.reimagined && ship && ship.id !== game.playerShipId) {
-    const profile = POWER.profiles?.[ship.faction];
-    if (profile) return clampAllocation(profile, budget);
-  }
-  return clampAllocation(POWER.need, budget);
-};
+export const powerAllocation = (game, ship) => clampAllocation(rawPowerSource(game, ship), reactorOutput(ship, game));
 
 /**
  * A sink's effectiveness multiplier: `allocated / need`, clamped to `[0, overcharge]`.
@@ -1113,7 +1136,8 @@ export const powerEffect = (game, ship, sink) => {
   if (!game?.reimagined) return 1;
   const need = POWER.need[sink] ?? 0;
   if (need <= 0) return 1;
-  return Math.min(POWER.overcharge, (powerAllocation(game, ship)[sink] ?? 0) / need) * manningEffect(game, ship, sink);
+  const allocated = allocatedSink(rawPowerSource(game, ship), reactorOutput(ship, game), sink);
+  return Math.min(POWER.overcharge, allocated / need) * manningEffect(game, ship, sink);
 };
 
 /**
