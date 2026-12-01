@@ -684,3 +684,41 @@ test('coordinate prompt clears stale inputs when clear option is set and on clos
   assert.equal(element('#first-coordinate').value, '');
   assert.equal(element('#second-coordinate').value, '');
 });
+
+test('Escape dismisses the open Fleet Command drawer before legend, focus, or resign', () => {
+  openDialog = null;
+  openMenu = null;
+  const seen = bind();
+  const previousBody = document.body;
+  const classes = new Set(['fleet-drawer-open', 'legend-open']);
+  document.body = { classList: { contains: (name) => classes.has(name) } };
+  const target = { matches: () => false };
+  try {
+    keyHandler({ key: 'Escape', target, preventDefault() {} });
+    assert.deepEqual(seen, [{ type: 'fleet-drawer-close' }]);
+    classes.delete('fleet-drawer-open');
+    keyHandler({ key: 'Escape', target, preventDefault() {} });
+    assert.deepEqual(seen, [{ type: 'fleet-drawer-close' }, { type: 'legend-close' }]);
+  } finally {
+    document.body = previousBody;
+  }
+});
+
+test('clicking inside the flagship mini-schematic or fleet drawer does not trigger map-select', () => {
+  const dispatched = bind();
+  clickHandler({
+    target: {
+      closest: (selector) => (selector === '.flagship-mini-schematic' || selector === '[data-ship-id]'
+        ? { dataset: { shipId: 'fed-flagship' } }
+        : null),
+    },
+  });
+  clickHandler({
+    target: {
+      closest: (selector) => (selector === '#fleet-drawer-panel' || selector === '[data-ship-id]'
+        ? { dataset: { shipId: 'fed-cruiser-1' } }
+        : null),
+    },
+  });
+  assert.deepEqual(dispatched, []);
+});

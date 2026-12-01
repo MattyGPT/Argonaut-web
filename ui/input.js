@@ -65,7 +65,7 @@ const isFocusable = (element) => Boolean(element?.matches?.('button, input, sele
  */
 const restingShipId = (target) => {
   const node = target?.closest?.('[data-ship-id]');
-  if (!node || node.closest?.('#minimap') || node.closest?.('#ship-menu')) return null;
+  if (!node || node.closest?.('#minimap') || node.closest?.('#ship-menu') || node.closest?.('#console') || node.closest?.('#fleet-drawer-panel')) return null;
   return node.dataset.shipId ?? null;
 };
 
@@ -172,8 +172,8 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
     }
     // The menu body is not empty space: clicking it may never become a maneuver.
     if (event.target.closest('#ship-menu')) return;
-    // Neither is the camera or HUD chrome (minimap, zoom buttons, terrain controls, legend, focus pill) that overlays the map.
-    if (event.target.closest('#minimap') || event.target.closest('#camera-controls') || event.target.closest('#terrain-controls') || event.target.closest('#map-legend') || event.target.closest('#focus-pill')) return;
+    // Neither is the camera or HUD chrome (minimap, zoom buttons, terrain controls, legend, focus pill, fleet drawer, mini schematic) that overlays the map or console.
+    if (event.target.closest('#minimap') || event.target.closest('#camera-controls') || event.target.closest('#terrain-controls') || event.target.closest('#map-legend') || event.target.closest('#focus-pill') || event.target.closest('#fleet-drawer-panel') || event.target.closest('.flagship-mini-schematic')) return;
     const command = event.target.closest('[data-command]')?.dataset.command;
     if (command) dispatch({ type: command });
     const ship = event.target.closest('[data-ship-id]')?.dataset.shipId;
@@ -243,6 +243,11 @@ export const bindInput = (root, dispatch, getCamera = () => ({ minX: 0, minY: 0,
       if (document.querySelector('#ship-menu[open]')) {
         event.preventDefault();
         dispatch({ type: 'menu-close' });
+        return;
+      }
+      if (document.body?.classList?.contains('fleet-drawer-open')) {
+        event.preventDefault();
+        dispatch({ type: 'fleet-drawer-close' });
         return;
       }
       if (document.body?.classList?.contains('legend-open')) {

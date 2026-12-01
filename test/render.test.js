@@ -1791,3 +1791,43 @@ test('console, report, and log escape HTML special characters safely', () => {
   assert.doesNotMatch(read('#report').innerHTML, /<b>Report<\/b>|<img /);
   assert.doesNotMatch(read('#log').innerHTML, /<script>boom/);
 });
+
+test('Reimagined console mounts persistent flagship mini-schematic and Fleet Command trigger, while Classic omits both', () => {
+  elements.clear();
+  const reimagined = createGame({ seed: 'mini-schem-reim', reimagined: true });
+  renderGame(reimagined, { shipArt: 'sprites', fleetDrawerOpen: false });
+  const consoleReim = read('#console').innerHTML;
+  assert.match(consoleReim, /class="flagship-mini-schematic"/);
+  assert.match(consoleReim, /data-console-key="flagship-mini-schematic"/);
+  assert.match(consoleReim, /data-diagram-arc="fore"/);
+  assert.match(consoleReim, /data-pip="SHD"/);
+  assert.match(consoleReim, /data-pip="RCT"/);
+  assert.match(consoleReim, /data-fleet-drawer-toggle/);
+  assert.match(consoleReim, /aria-expanded="false"/);
+
+  elements.clear();
+  renderGame(reimagined, { shipArt: 'sprites', fleetDrawerOpen: true });
+  assert.match(read('#console').innerHTML, /data-fleet-drawer-toggle[^>]*aria-expanded="true"/);
+
+  elements.clear();
+  renderGame(createGame({ seed: 'mini-schem-classic', reimagined: false }));
+  const consoleClassic = read('#console').innerHTML;
+  assert.doesNotMatch(consoleClassic, /flagship-mini-schematic/);
+  assert.doesNotMatch(consoleClassic, /data-fleet-drawer-toggle/);
+});
+
+test('relay terrain nodes mount terrain-material art when textured and omit it in simple terrain mode', () => {
+  elements.clear();
+  const game = createGame({ seed: 'relay-art-check', reimagined: true });
+  const relay = game.terrain.find((feature) => feature.type === 'relay');
+  assert.ok(relay, 'Reimagined war includes a relay node');
+  const cam = { cx: relay.x, cy: relay.y, zoom: 2, follow: false };
+  renderGame({ ...game, held: { [relay.id]: 'Federation' } }, { camera: cam, terrainArt: 'textured' });
+  const fieldTextured = read('#map-field').innerHTML;
+  assert.match(fieldTextured, /class="terrain relay Federation"[^>]*><span class="terrain-material"/);
+
+  elements.clear();
+  renderGame({ ...game, held: { [relay.id]: 'Federation' } }, { camera: cam, terrainArt: 'simple' });
+  const fieldSimple = read('#map-field').innerHTML;
+  assert.match(fieldSimple, /class="terrain relay Federation"[^>]*><\/div>/);
+});

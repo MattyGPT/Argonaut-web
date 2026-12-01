@@ -5,7 +5,7 @@ import { SPECTATOR_TICK_MS, GRID_SIZE, LOADOUT, REALTIME, RULES_REVISION, SHIP_T
 import { createActionLog, recordAction, recordSweep, restoreActionLog } from './game/action-log.js';
 import { advanceReplay, createReplayArtifact, decodeReplay, encodeReplay, openReplay, replayCompatibility, replayDivergence, replayDone, replayLoadoutFaithful, replayOptionsFromGame, replayProgress, replayWar, seekReplay } from './game/replay.js';
 import { chronicleText, composeChronicle, createChronicle, recordChronicle, restoreChronicle } from './ui/chronicle.js';
-import { alertLevel, appendLog, createGame, defaultLoadout, distance, ensureScars, facingOf, fleetCost, fleetHulls, getShip, isImmovable, isSpectator, isTractorHeld, maintainedTowPair, nebulaHides, normalizeFleetSpec, sensorRange, systemUnits, templateSystems } from './game/state.js';
+import { alertLevel, appendLog, createGame, defaultLoadout, distance, ensureScars, facingOf, fleetCost, fleetHulls, getShip, isActive, isImmovable, isSpectator, isTractorHeld, maintainedTowPair, nebulaHides, normalizeFleetSpec, sensorRange, systemUnits, templateSystems } from './game/state.js';
 import { abandonEngagement, autoResolveNode, buyDockyard, createCampaign, nodeById, resolveNodeBattle, startNodeBattle, travelTo } from './game/campaign.js';
 import { scenarioFor } from './game/scenarios.js';
 import { positionAt, positionsOf, simTimeOf } from './game/realtime.js';
@@ -13,6 +13,10 @@ import { resolveAutopilotTurn, resolveComputerTurns, stepContinuum } from './gam
 import { bindInput, normalizeNewGameOptions, promptForConfirmation, promptForCoordinates, promptForTarget, promptForTowDestination, refreshTargetPrompt } from './ui/input.js';
 import { cameraWindow, centerOn, clampCamera, distanceScale, fieldTransform, makeCamera, minimapWindow, panBy, worldFromViewport, zoomAt } from './ui/camera.js';
 import { updateEffectsCamera } from './ui/fx.js';
+import { mountBackdropCanvas } from './ui/backdrop-canvas.js';
+import { computeAimPreview, createMapPreview } from './ui/map-preview.js';
+import { bindFleetDrawer, computeSquadronMacro, renderFleetDrawer } from './ui/fleet-drawer.js';
+import { updateConsole } from './ui/console-state.js';
 import { renderSectorScreen } from './ui/sector.js';
 import { factionText } from './ui/faction-identity.js';
 import { escapeHtml } from './ui/html.js';
@@ -82,6 +86,20 @@ try {
 } catch { /* No resumable practice. */ }
 const newGameDialog = document.querySelector('#new-game-dialog');
 const mapEl = document.querySelector('#map');
+const isClassicTheme = () => document.body.classList.contains('classic');
+const prefersReducedMotion = () => Boolean(
+  typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+);
+const backdrop = mountBackdropCanvas(mapEl);
+const mapPreview = createMapPreview(mapEl);
+let hoverPreviewMode = null;
+const clearHoverPreview = () => {
+  hoverPreviewMode = null;
+  mapPreview.clearHover();
+};
+const fleetDrawerPanel = document.querySelector('#fleet-drawer-panel');
+const fleetDrawerBody = document.querySelector('#fleet-drawer-body');
+let fleetDrawerOpen = false;
 let cachedMapRect = null;
 const getMapRect = () => cachedMapRect ?? mapEl.getBoundingClientRect();
 let campaignSoundPref = false;
@@ -271,8 +289,10 @@ try {
 
 /** Consume once at authoritative seams, never from drawing, replay or loading. */
 let presentationRecords = [];
+let fxRecords = [];
 let serviceRecords = [];
 const collectRecords = (records) => {
+  if (records?.length) fxRecords.push(...records);
   // Voiced from the raw batch, before the journal gate below: a truncated or
   // journal-less context still heard the blow, and the record is the only place
   // that knows which arc took it.
@@ -548,6 +568,99 @@ const drawOperationBriefing = () => {
     }
   });
 };
+const updateBackdrop = (win = currentWindow()) => {
+  const active = activeMapGame();
+  backdrop.update(win, {
+    seed: active?.seed ?? 'argonaut',
+    classic: isClassicTheme(),
+    reducedMotion: prefersReducedMotion(),
+  });
+};
+
+const syncWaypointPreview = (win = currentWindow()) => {
+  if (replaySession || !game?.realtime || game.outcome) {
+    mapPreview.showWaypoint(null, win);
+    return;
+  }
+  mapPreview.showWaypoint(game, win);
+};
+
+const defaultAimWeapon = (activeGame, targetId) => {
+  if (!activeGame || !targetId) return null;
+  const actor = getShip(activeGame, activeGame.playerShipId);
+  if (!isActive(actor)) return null;
+  const candidates = activeGame.reimagined
+    ? ['phasers', 'photons', 'spread', 'ion']
+    : ['phasers', 'photons'];
+  let fallback = null;
+  for (const weapon of candidates) {
+    if (systemUnits(actor, weapon) <= 0) continue;
+    const opts = activeGame.precision && weapon === 'phasers' ? precisionSettings : {};
+    const preview = computeAimPreview(activeGame, targetId, weapon, opts);
+    if (!preview) continue;
+    if (preview.inRange && preview.available) return weapon;
+    if (!fallback) fallback = weapon;
+  }
+  return fallback;
+};
+
+const renderFleetDrawerPanel = () => {
+  if (!fleetDrawerPanel || !fleetDrawerBody) return;
+  const allowed = Boolean(fleetDrawerOpen && game?.reimagined && !sectorMode() && !replaySession);
+  if (!allowed) {
+    if (fleetDrawerOpen) fleetDrawerOpen = false;
+    document.body.classList.remove('fleet-drawer-open');
+    fleetDrawerPanel.hidden = true;
+    document.querySelectorAll('[data-fleet-drawer-toggle]').forEach((btn) => {
+      btn.setAttribute('aria-expanded', 'false');
+    });
+    return;
+  }
+  document.body.classList.add('fleet-drawer-open');
+  fleetDrawerPanel.hidden = false;
+  document.querySelectorAll('[data-fleet-drawer-toggle]').forEach((btn) => {
+    btn.setAttribute('aria-expanded', 'true');
+  });
+  const markup = renderFleetDrawer(game, {
+    ...view,
+    classic: isClassicTheme(),
+    playbackLocked: playbackLocked(),
+    replayMode: Boolean(replaySession),
+  });
+  updateConsole(fleetDrawerBody, markup);
+  fleetDrawerBody.querySelectorAll('select.fleet-order-select').forEach((sel) => {
+    const wanted = sel.querySelector('option[selected]')?.value;
+    if (wanted && sel.value !== wanted) sel.value = wanted;
+  });
+};
+
+const setFleetDrawerOpen = (open, { focus = false } = {}) => {
+  fleetDrawerOpen = Boolean(open && game?.reimagined && !sectorMode() && !replaySession);
+  renderFleetDrawerPanel();
+  if (fleetDrawerOpen && focus) {
+    (fleetDrawerPanel?.querySelector('#fleet-drawer-close') ?? fleetDrawerPanel)?.focus?.({ preventScroll: true });
+  }
+};
+
+const executeFleetMacro = (macroId) => {
+  if (!game?.reimagined || game.phase !== 'player' || game.outcome || isSpectator(game) || playbackLocked() || help.active || view.battlePaused) return;
+  const actions = computeSquadronMacro(game, macroId);
+  if (!actions.length) return;
+  let applied = 0;
+  for (const action of actions) {
+    const outcome = applyPlayerAction(game, action);
+    collectRecords(outcome.records);
+    if (outcome.game !== game) {
+      actionLog = recordAction(actionLog, game, action);
+      game = { ...outcome.game, log: appendLog(outcome.game.log ?? game.log, outcome.messages) };
+      applied += 1;
+    }
+  }
+  fxRecords = [];
+  if (applied > 0 && game.sound) playEffect('command', true);
+  refresh();
+};
+
 let lastFrameReadyKey = null;
 const redraw = () => {
   lastFrameReadyKey = null;
@@ -559,9 +672,13 @@ const redraw = () => {
   syncCamera();
   const progress = practiceProgress(game);
   const report = view.report ?? (operationSession ? { title: 'Rescue at the Belt', lines: ['Recover Sentinel and withdraw through 38, 160. See the operation briefing above the map.', 'The beacon is an extraction area, with no repairs or protection. Wayfarer is optional.'] } : progress ? { title: 'Practice objective', lines: [progress.objective, progress.message ?? 'Use the normal commands. Retry or return whenever you wish.'] } : null);
-  renderGame(game, { ...view, terrainArt, terrainBoundaries, contactMode, report, playbackMode, playbackActive: Boolean(playbackSession) && !playbackSession.finished, playbackLocked: playbackLocked(), shipArt: document.body.classList.contains('classic') ? 'letters' : shipArtPref, precision: game?.precision ? precisionSettings : null });
+  renderGame(game, { ...view, fleetDrawerOpen, terrainArt, terrainBoundaries, contactMode, report, playbackMode, playbackActive: Boolean(playbackSession) && !playbackSession.finished, playbackLocked: playbackLocked(), shipArt: isClassicTheme() ? 'letters' : shipArtPref, precision: game?.precision ? precisionSettings : null });
   applyScanlines(scanlinesPref);
-  updateEffectsCamera(mapEl, currentWindow());
+  const win = currentWindow();
+  updateEffectsCamera(mapEl, win);
+  updateBackdrop(win);
+  syncWaypointPreview(win);
+  renderFleetDrawerPanel();
   if (progress && progress.status !== 'active') document.querySelectorAll('[data-command]').forEach((button) => {
     if (!['rollcall', 'statistics', 'shots', 'fullmap', 'fleet', 'replay'].includes(button.dataset.command)) button.disabled = true;
   });
@@ -631,6 +748,8 @@ const showScreens = () => {
   cachedMapRect = null;
   const sector = sectorMode();
   if (sector && panelState.focus) toggleFocusMode();
+  if (sector || !game?.reimagined || replaySession) setFleetDrawerOpen(false);
+  if (sector) mapPreview.clear();
   document.querySelector('#game-root').hidden = sector;
   document.querySelector('#command-priorities').hidden = sector || !game?.reimagined || Boolean(operationSession || practiceSession);
   document.querySelector('#sector-root').hidden = !sector;
@@ -754,10 +873,26 @@ const shake = () => {
 };
 
 const showEvents = (events) => {
+  const rawRecords = fxRecords;
+  fxRecords = [];
   const ordinary = ordinaryBattleEvents(events);
   if (!ordinary.length) return;
   const win = currentWindow();
-  playEffects(ordinary, document.querySelector('#map'), game.playerShipId, win);
+  const records = rawRecords.map((rec) => (rec?.kind === 'ordnance-impact' ? { ...rec, kind: 'weapon-resolution' } : rec));
+  const visibleIds = new Set(
+    game.ships
+      .filter((ship) => targetGeometryKnown(game, ship))
+      .map((ship) => ship.id),
+  );
+  const classic = !game.reimagined || isClassicTheme();
+  playEffects(ordinary, mapEl, game.playerShipId, win, {
+    game,
+    visibleIds,
+    records,
+    classic,
+    reducedMotion: prefersReducedMotion(),
+    callouts: !classic,
+  });
   if (ordinary.some((e) => e.toId === game.playerShipId && e.hit)) shake();
   if (game.sound) {
     ordinary
@@ -1084,6 +1219,8 @@ const renderFrame = () => {
     const win = currentWindow();
     if (mapField) mapField.style.transform = fieldTransform(win);
     updateEffectsCamera(map, win);
+    updateBackdrop(win);
+    mapPreview.updateCamera(win);
     const viewport = document.querySelector('#minimap .mini-view');
     if (viewport) {
       const frac2 = (value) => (value / grid) * 100;
@@ -1112,6 +1249,7 @@ const renderFrame = () => {
     // out of scanner reach between renders, and the reading must say so. Placement
     // is left alone, so the per-frame refresh never re-flows the card mid-burn.
     updateSensorCard(game, view, { place: false });
+    syncWaypointPreview(currentWindow());
     refreshTargetPrompt();
     // The readout rides the sim clock between boundaries, so pause and speed are
     // visible on the header without a full re-render; keep Hold Xanadu objective
@@ -1459,6 +1597,7 @@ const skipSpectatorToEnd = () => {
     }
   }
   view = { ...view, entries: [] };
+  fxRecords = [];
   primeMoveMemory(game);
   refresh();
   if (!game.outcome && isSpectator(game)) spectate();
@@ -1466,6 +1605,7 @@ const skipSpectatorToEnd = () => {
 
 const dispatch = async (action) => {
   // Chrome overlays dismiss cleanly even while paused, spectating, or in replay.
+  if (action.type === 'fleet-drawer-close') { setFleetDrawerOpen(false); return; }
   if (action.type === 'legend-close') { toggleLegend(false); return; }
   if (action.type === 'focus-exit') { if (panelState.focus) toggleFocusMode(); return; }
   // Automated turns and replay mutate the current presentation asynchronously,
@@ -1546,6 +1686,13 @@ const dispatch = async (action) => {
       return;
     }
     dispatch({ type: 'move', dx: move.dx, dy: move.dy });
+    return;
+  }
+
+  if (action.type === 'fleet' && game.reimagined) {
+    view = { ...view, contextShipId: null, report: reportFor(game, 'fleet') };
+    setFleetDrawerOpen(!fleetDrawerOpen, { focus: true });
+    refresh();
     return;
   }
 
@@ -1688,7 +1835,18 @@ const dispatch = async (action) => {
         transfer: action.type === 'transport',
         defaultId: action.targetId ?? (candidates.some((ship) => ship.id === preferredId) ? preferredId : candidates[0]?.id),
         formatOption: formatTargetOption,
-        availability: (details) => targetExplanation(game, { ...action, ...details }, view),
+        availability: (details) => {
+          const win = currentWindow();
+          if (win && !replaySession) {
+            mapPreview.clearHover();
+            mapPreview.showRange(game, action.type, win);
+            if (PREVIEW_WEAPONS.includes(action.type) && details.targetId) {
+              mapPreview.showAim(game, details.targetId, action.type, win, { power: details.power, focus: details.focus });
+            }
+            hoverPreviewMode = 'aim';
+          }
+          return targetExplanation(game, { ...action, ...details }, view);
+        },
         ...(PREVIEW_WEAPONS.includes(action.type) ? { shotPreview: (details) => shotFactorsHtml(action.type, details) } : {}),
         ...(precisionPrompt ? {
           precision: {
@@ -1712,6 +1870,7 @@ const dispatch = async (action) => {
         } : {}),
       },
     );
+    clearHoverPreview();
     if (details) {
       if (precisionPrompt) precisionSettings = { power: details.power, focus: details.focus ?? null };
       dispatch({ ...action, ...details });
@@ -1862,6 +2021,9 @@ const applyCameraTransform = () => {
     mapField.style.setProperty('--invzoom', String(1 / (win.zoom || 1)));
   }
   updateEffectsCamera(mapEl, win);
+  updateBackdrop(win);
+  mapPreview.updateCamera(win);
+  syncWaypointPreview(win);
   const viewport = document.querySelector('#minimap .mini-view');
   if (viewport) {
     const frac = (value) => (value / grid) * 100;
@@ -1999,6 +2161,7 @@ mapEl.addEventListener('pointermove', (event) => {
       if (spacePanHeld) spacePanUsed = true;
       mapEl.classList.add('panning');
       hideTerrainTooltip();
+      clearHoverPreview();
     }
     if (mapPan.moved) {
       const grid = activeGame.gridSize ?? GRID_SIZE;
@@ -2014,26 +2177,61 @@ mapEl.addEventListener('pointermove', (event) => {
     }
   }
   if (activeGame && win && rect.width && rect.height) {
+    const pt = worldFromViewport((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height, win);
     if (!replaySession && maintainedTowPair(activeGame)) {
       const preview = document.querySelector('#tow-move-preview');
       if (preview) {
-        const pt = worldFromViewport((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height, win);
         const move = maneuverTo(activeGame, pt.x, pt.y);
         if (move) preview.textContent = maintainedMovePreview(activeGame, move.dx, move.dy);
       }
+    }
+    const overChrome = Boolean(event.target.closest?.('#ship-menu, #minimap, #camera-controls, #map-legend, #focus-pill, #sensor-card'));
+    const menuOpen = Boolean(document.querySelector('#ship-menu[open]'));
+    const dialogOpen = Boolean(document.querySelector('dialog[open]'));
+    if (!replaySession && !activeGame.outcome && !isSpectator(activeGame) && !playbackLocked() && !view.battlePaused && !help.active && !menuOpen && !dialogOpen && !overChrome) {
+      const shipBtn = event.target.closest?.('.ship[data-ship-id]');
+      if (shipBtn) {
+        const hoveredShip = getShip(activeGame, shipBtn.dataset.shipId);
+        const actor = getShip(activeGame, activeGame.playerShipId);
+        if (hoveredShip && actor && hoveredShip.id !== actor.id && hoveredShip.faction !== actor.faction && hoveredShip.status !== 'destroyed') {
+          const weapon = defaultAimWeapon(activeGame, hoveredShip.id);
+          if (weapon) {
+            if (hoverPreviewMode !== 'aim') mapPreview.clearHover();
+            hoverPreviewMode = 'aim';
+            mapPreview.showAim(activeGame, hoveredShip.id, weapon, win, activeGame.precision && weapon === 'phasers' ? precisionSettings : {});
+          } else {
+            clearHoverPreview();
+          }
+        } else {
+          clearHoverPreview();
+        }
+      } else if (event.target.closest?.('.wreck[data-ship-id]')) {
+        clearHoverPreview();
+      } else {
+        const grid = activeGame.gridSize ?? GRID_SIZE;
+        if (pt.x >= 0 && pt.y >= 0 && pt.x <= grid && pt.y <= grid) {
+          if (hoverPreviewMode !== 'move') mapPreview.clearHover();
+          hoverPreviewMode = 'move';
+          mapPreview.showMove(activeGame, pt, win);
+        } else {
+          clearHoverPreview();
+        }
+      }
+    } else if (!menuOpen && !dialogOpen) {
+      clearHoverPreview();
     }
     const tip = document.querySelector('#terrain-tooltip');
     if (tip) {
       const blocked = Boolean(
         !activeGame.reimagined
         || mapEl.classList.contains('panning')
-        || document.querySelector('#ship-menu[open]')
-        || event.target.closest?.('.ship, .wreck, #ship-menu, #minimap, #camera-controls, #map-legend, #focus-pill'),
+        || menuOpen
+        || overChrome
+        || event.target.closest?.('.ship, .wreck'),
       );
       if (blocked) {
         hideTerrainTooltip();
       } else {
-        const pt = worldFromViewport((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height, win);
         const text = terrainTooltipText(activeGame, pt);
         if (text) {
           if (tip.textContent !== text) tip.textContent = text;
@@ -2063,7 +2261,77 @@ const endMapPan = (event) => {
 };
 mapEl.addEventListener('pointerup', endMapPan);
 mapEl.addEventListener('pointercancel', endMapPan);
-mapEl.addEventListener('pointerleave', hideTerrainTooltip);
+mapEl.addEventListener('pointerleave', () => {
+  hideTerrainTooltip();
+  if (!document.querySelector('dialog[open]')) clearHoverPreview();
+});
+
+const previewCommandControl = (node) => {
+  if (!game || replaySession || game.outcome || isSpectator(game) || playbackLocked() || view.battlePaused || help.active || document.querySelector('dialog[open]')) {
+    clearHoverPreview();
+    return;
+  }
+  const win = currentWindow();
+  if (!win) return;
+  const shipCmdBtn = node?.closest?.('[data-ship-command]');
+  if (shipCmdBtn) {
+    const cmd = shipCmdBtn.dataset.shipCommand === 'tractor-direct' ? 'tractor' : shipCmdBtn.dataset.shipCommand;
+    const targetId = shipCmdBtn.dataset.shipTarget;
+    mapPreview.clearHover();
+    const ring = mapPreview.showRange(game, cmd, win);
+    const aim = PREVIEW_WEAPONS.includes(cmd) && targetId
+      ? mapPreview.showAim(game, targetId, cmd, win, game.precision && cmd === 'phasers' ? precisionSettings : {})
+      : null;
+    hoverPreviewMode = aim ? 'aim' : ring ? 'range' : null;
+    return;
+  }
+  const cmdBtn = node?.closest?.('[data-command], [data-cmd], [data-weapon]');
+  if (cmdBtn) {
+    const cmd = cmdBtn.dataset.command || cmdBtn.dataset.cmd || cmdBtn.dataset.weapon;
+    mapPreview.clearHover();
+    const ring = mapPreview.showRange(game, cmd, win);
+    hoverPreviewMode = ring ? 'range' : null;
+    return;
+  }
+  clearHoverPreview();
+};
+
+for (const selector of ['#console', '#ship-menu']) {
+  const container = document.querySelector(selector);
+  if (!container) continue;
+  container.addEventListener('pointerover', (event) => previewCommandControl(event.target));
+  container.addEventListener('focusin', (event) => previewCommandControl(event.target));
+  container.addEventListener('pointerleave', () => {
+    if (!document.querySelector('dialog[open]')) clearHoverPreview();
+  });
+  container.addEventListener('focusout', (event) => {
+    if (!document.querySelector('dialog[open]') && !container.contains(event.relatedTarget)) clearHoverPreview();
+  });
+}
+
+if (fleetDrawerBody) {
+  bindFleetDrawer(fleetDrawerBody, {
+    onFocusShip: (shipId) => {
+      const ship = game ? getShip(game, shipId) : null;
+      if (!ship || ship.status === 'destroyed') return;
+      focusContactOnMap(ship, { openMenu: true });
+    },
+    onOrder: (shipId, order) => {
+      dispatch({
+        type: 'orders',
+        shipId,
+        order: { type: order.type },
+        ...(order.targetId ? { targetId: order.targetId } : {}),
+      });
+    },
+    onStance: (shipId, stance) => {
+      dispatch({ type: 'stance', shipId, stance });
+    },
+    onMacro: (macroId) => {
+      executeFleetMacro(macroId);
+    },
+  });
+}
 mapEl.addEventListener('wheel', (event) => {
   const active = activeMapGame();
   if (!active?.reimagined) return;
@@ -2485,10 +2753,13 @@ const resetPresentationSession = () => {
   sessionGeneration += 1;
   spectating = false;
   presentationRecords = [];
+  fxRecords = [];
   serviceRecords = [];
   playbackSession = null;
   presentingTerminalEvents = replayingRound = playingTrajectory = false;
   lastCondition = null;
+  setFleetDrawerOpen(false);
+  mapPreview.clear();
   document.querySelector('#map svg.fx-layer')?.remove();
   resetSimClock();
 };
@@ -2668,6 +2939,9 @@ document.querySelector('#new-game-form').addEventListener('submit', (event) => {
   });
   const { campaign: wantsCampaign, realtime: wantsRealtime, reimagined, scenario, loadout } = options;
   precisionSettings = { power: 100, focus: null };
+  fxRecords = [];
+  mapPreview.clear();
+  setFleetDrawerOpen(false);
   if (wantsCampaign) {
     // One active game at a time: starting a campaign retires the single-war
     // save, and starting a single war retires the campaign (below).
@@ -2709,6 +2983,9 @@ document.querySelector('#new-game-form').addEventListener('submit', (event) => {
 const leaveBattle = (resolved) => {
   campaign = resolved;
   game = null;
+  fxRecords = [];
+  mapPreview.clear();
+  setFleetDrawerOpen(false);
   sectorSelection = campaign.currentNode;
   view = { entries: [], camera: null, report: null, contextShipId: null, terminalEvent: null };
 };
@@ -2731,6 +3008,9 @@ document.querySelector('#return-to-sector').addEventListener('click', whenPlayba
 const enterBattle = (next) => {
   if (!next.battle) return;
   campaign = next;
+  fxRecords = [];
+  mapPreview.clear();
+  setFleetDrawerOpen(false);
   game = campaignSoundPref ? { ...campaign.battle.game, sound: true } : campaign.battle.game;
   if (campaignSoundPref) campaign = { ...campaign, battle: { ...campaign.battle, game } };
   precisionSettings = { power: 100, focus: null };
@@ -2799,6 +3079,7 @@ document.querySelector('#theme-toggle').addEventListener('click', () => {
   theme = theme === 'classic' ? 'modern' : 'classic';
   try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
   applyTheme(theme);
+  updateBackdrop();
   redraw();
 });
 applyTheme(theme);
@@ -3092,9 +3373,12 @@ const drawReplay = () => {
     terrainArt, terrainBoundaries, contactMode,
     report: { title: 'Replay', lines: [replaySession.note] },
     playbackMode: false, playbackActive: false, playbackLocked: true, replayMode: true,
-    shipArt: document.body.classList.contains('classic') ? 'letters' : shipArtPref,
+    shipArt: isClassicTheme() ? 'letters' : shipArtPref,
     precision: null,
   });
+  updateBackdrop(currentWindow());
+  mapPreview.clear();
+  renderFleetDrawerPanel();
 };
 
 const renderReplayPanel = () => {
@@ -3464,6 +3748,14 @@ document.addEventListener('click', (event) => {
     toggleLegend();
     return;
   }
+  if (event.target.closest('[data-fleet-drawer-toggle]')) {
+    setFleetDrawerOpen(!fleetDrawerOpen, { focus: true });
+    return;
+  }
+  if (event.target.closest('[data-fleet-drawer-close]')) {
+    setFleetDrawerOpen(false);
+    return;
+  }
   if (event.target.closest('[data-legend-close]')) {
     toggleLegend(false);
     return;
@@ -3588,6 +3880,7 @@ new ResizeObserver(([entry]) => {
   if (next === mapSize) return;
   mapSize = next;
   cachedMapRect = mapEl.getBoundingClientRect();
+  backdrop.resize();
   if (game && !sectorMode() && entry.contentRect.width && entry.contentRect.height) redraw();
 }).observe(mapEl);
 

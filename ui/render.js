@@ -5,7 +5,7 @@ import { actionAvailability, canLaunchDrones, REALTIME_COOLDOWN, sensorContact }
 import { scenarioFor, scenarioProgress } from '../game/scenarios.js';
 import { isOperation } from '../game/operations.js';
 import { cameraWindow, distanceScale, fieldTransform, minimapWindow, viewportFromWorld } from './camera.js';
-import { schematicHtml } from './schematic.js';
+import { renderFlagshipMiniSchematic, schematicHtml } from './schematic.js';
 import { debrisBackground, scarBackground, scarNote, scarSummary, scarWearClass } from './scarring.js';
 import { stormCore, terrainMaterial } from './terrain-art.js';
 import { drawMove } from './fx.js';
@@ -848,7 +848,7 @@ const shipMenu = (game, actor, ship, view = {}) => {
     + `</div>`;
   return `<h3>${escapeJournal(ship.name)}</h3><ul class="menu-info">${lines.map((line) => `<li>${line}</li>`).join('')}</ul>${tabs}`
     + `<div class="menu-tab-panel" data-menu-panel="actions" data-console-key="menu-panel-actions"${activeTab !== 'actions' ? ' hidden' : ''}>${actionsContent}</div>`
-    + `<div class="menu-tab-panel" data-menu-panel="interior" data-console-key="menu-panel-interior"${activeTab !== 'interior' ? ' hidden' : ''}>${schematicHtml(game, ship)}</div>`;
+    + `<div class="menu-tab-panel" data-menu-panel="interior" data-console-key="menu-panel-interior"${activeTab !== 'interior' ? ' hidden' : ''}>${schematicHtml(game, ship, view)}</div>`;
 };
 
 /**
@@ -1708,6 +1708,7 @@ export const renderGame = (game, view = {}) => {
         <div class="status-meter-head"><span>Crew</span><b>${maxCrew > 0 ? `${actor.crew} / ${maxCrew}` : actor.crew}</b></div>
         ${maxCrew > 0 ? `<div class="status-meter" aria-hidden="true"><i class="status-meter-fill ${meterTier(crewPct)}" style="width:${crewPct}%"></i></div>` : ''}
       </div>
+      ${game.reimagined && actor ? renderFlagshipMiniSchematic(actor, { game, classic: false, shipArt: view.shipArt }) : ''}
       ${heldByName ? `<div class="status-row command-identity"><span>Tractor lock</span><b class="held-now">held by ${escapeJournal(heldByName)}</b></div>` : ''}
       ${damagedPills ? `<div class="damaged-systems" role="group" aria-label="Damaged systems">${damagedPills}</div>` : ''}
     </div>
@@ -1717,6 +1718,7 @@ export const renderGame = (game, view = {}) => {
       : ''}
     <div class="console-primary" data-console-key="primary" role="group" aria-label="Movement and weapons">${gridOf(availableCommands.filter(([type]) => primary.has(type)))}</div>
     <div class="console-secondary" data-console-key="secondary" role="region" aria-label="Additional command controls" tabindex="0">
+      ${game.reimagined && !view.replayMode ? `<div class="fleet-drawer-launch" data-console-key="fleet-drawer-launch"><button type="button" class="secondary fleet-drawer-trigger" data-fleet-drawer-toggle aria-expanded="${Boolean(view.fleetDrawerOpen)}" aria-controls="fleet-drawer-panel">Fleet Command <kbd>F</kbd></button></div>` : ''}
       ${towStatus}
       ${consoleSection('systems', 'Systems and commands', `<div class="system-grid">${Object.entries(actor.systems).map(([name, amount]) => `<span>${cap(name)} <b>${amount}</b></span>`).join('')}</div>${gridOf(availableCommands.filter(([type]) => !primary.has(type)))}`)}
       ${consoleSection('power', 'Reactor power', powerBar(game, actor, view))}
