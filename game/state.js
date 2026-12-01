@@ -5,10 +5,12 @@ import {
   ARCS,
   CAPTAIN_NAMES,
   DOCKING,
+  DRONE_MODES,
   ENCOUNTERS,
   ENGINE_MOVE_PER_UNIT,
   FACTIONS,
   FACTION_IDS,
+  FACTION_TRAITS,
   GRID_SIZE,
   ION,
   LOADOUT,
@@ -26,6 +28,7 @@ import {
   REIMAGINED_SELF_DESTRUCT_SCALE,
   SCAR,
   SCENARIO_IDS,
+  SENSORS,
   SHIP_NAMES,
   SHIP_TEMPLATES,
   SPREAD,
@@ -205,16 +208,20 @@ export const createShip = ({ id, name, faction, kind, x, y, reimagined }) => {
       ...(spreadUnits > 0 ? { spread: spreadUnits } : {}),
     }
     : { ...template.systems };
-  // Directional shields (round 23): a Reimagined ship of the line carries the
-  // weighted arc breakdown of its pool — drones are too small for arcs and keep
-  // the single pool. A classic hull never gains the fields, so its
-  // serialized shape and every reader of `shields` stay byte-identical.
-  const arcs = reimagined && kind !== 'drone' ? arcSplit(template.shields) : null;
+  // Directional shields (round 23) & Asymmetric faction hardware (Stream 4):
+  // a Reimagined ship of the line carries the weighted arc breakdown of its pool
+  // (using its builder's arc weights, e.g. Axis 1.3x fore / 0.7x aft) and tracks
+  // `originFaction` so captured prizes inherit their builder's signature trait.
+  // A classic hull never gains either field, so its serialized shape and every
+  // reader of `shields` stay byte-identical.
+  const arcWeights = reimagined ? (FACTION_TRAITS[faction]?.arcWeights ?? ARC.weights) : ARC.weights;
+  const arcs = reimagined && kind !== 'drone' ? arcSplit(template.shields, arcWeights) : null;
 
   return {
     id,
     name,
     faction,
+    ...(reimagined ? { originFaction: faction } : {}),
     className: template.className,
     x,
     y,
@@ -257,6 +264,7 @@ export const spawnDrone = (carrier, index, x, y) => ({
     y,
     reimagined: true,
   }),
+  originFaction: carrier.originFaction ?? carrier.faction,
   droneOf: carrier.id,
   droneIndex: index,
 });
@@ -338,7 +346,7 @@ export const spawnEncounter = (game, type, x, y, rng) => {
       ...hull,
       shields,
       crew,
-      arcs: arcSplit(shields),
+      arcs: arcSplit(shields, FACTION_TRAITS[hull.faction]?.arcWeights ?? ARC.weights),
       systems: { ...hull.systems, engines: 0 },
       captain: rng.pick(CAPTAIN_NAMES),
       facing,
@@ -367,7 +375,7 @@ export const spawnEncounter = (game, type, x, y, rng) => {
     crew: 0,
     status: 'vacant',
     systems,
-    arcs: arcSplit(shields),
+    arcs: arcSplit(shields, FACTION_TRAITS[hull.faction]?.arcWeights ?? ARC.weights),
     tractorBy: null,
     facing,
     encounter: { type, turn },
@@ -451,18 +459,21 @@ const createVeteranFleet = (records, rng, regional, occupied, gridSize, deployme
   });
   const shields = Math.max(0, Math.min(Math.round(record.shields ?? hull.shields), hull.shields));
   const crew = Math.max(1, Math.min(Math.round(record.crew ?? hull.crew), hull.crew));
+  const originFaction = record.originFaction ?? record.prize?.from ?? FACTIONS.FEDERATION;
+  const arcWeights = FACTION_TRAITS[originFaction]?.arcWeights ?? ARC.weights;
   const carriedArcs = record.arcs
     && Object.values(record.arcs).reduce((sum, value) => sum + value, 0) === shields
     ? { ...record.arcs }
     : null;
   return {
     ...hull,
+    originFaction,
     shields,
     crew,
     systems: { ...hull.systems, ...record.systems },
     kills: record.kills ?? 0,
     shotsFired: record.shotsFired ?? 0,
-    ...(hull.arcs ? { arcs: carriedArcs ?? arcSplit(shields) } : {}),
+    ...(hull.arcs ? { arcs: carriedArcs ?? arcSplit(shields, arcWeights) } : {}),
     // Carried scarring (P3) goes back through the same clamp every other reader
     // uses, so a record from an older save — or a hand-edited one — cannot smuggle
     // an unbounded or malformed list onto a fresh hull. Absent marks mean a clean
@@ -873,6 +884,43 @@ export const systemRange = (ship, system) => systemUnits(ship, system) * (SYSTEM
 export const engineCapacity = (ship, gridSize = GRID_SIZE, enginesEff = 1, scaleCap = null) => systemUnits(ship, 'engines') * ENGINE_MOVE_PER_UNIT
   * (scaleCap ? Math.min(gridSize / GRID_SIZE, scaleCap) : gridSize / GRID_SIZE) * enginesEff;
 
+/**
+ * Signature faction hardware trait (Stream 4, Reimagined only). Derived from
+ * `ship.originFaction` so captured prizes inherit their builder's hardware.
+ * Always null for Classic hulls (which carry no `originFaction`) or when `game`
+ * is explicitly non-Reimagined. Old Reimagined saves without `originFaction`
+ * fall back to `ship.prize?.from ?? ship.faction`.
+ */
+export const factionTrait = (ship, game = null) => {
+  if (!ship || (game && !game.reimagined)) return null;
+  if (ship.originFaction) return FACTION_TRAITS[ship.originFaction] ?? null;
+  if (game?.reimagined) return FACTION_TRAITS[ship.prize?.from ?? ship.faction] ?? null;
+  return null;
+};
+
+/** Helm turn rate (degrees/stardate) for a Reimagined hull, honoring faction traits. */
+export const turnRateOf = (game, ship) => {
+  if (!game?.reimagined) return MANEUVER.turnRate;
+  return factionTrait(ship, game)?.turnRate ?? MANEUVER.turnRate;
+};
+
+/** Effective weapon or tractor range for a hull, honoring Reimagined faction traits. */
+export const weaponRange = (game, ship, type) => {
+  const base = type === 'tow-start' ? RANGES.tractor : (RANGES[type] ?? null);
+  if (base === null || !game?.reimagined) return base;
+  const trait = factionTrait(ship, game);
+  if (!trait) return base;
+  if (type === 'phasers') return base + (trait.phaserRangeBonus ?? 0);
+  if (type === 'tractor' || type === 'tow-start') return base + (trait.tractorRangeBonus ?? 0);
+  return base;
+};
+
+/** Effective tractor pull distance per stardate, including reactor power and faction trait. */
+export const tractorPullOf = (game, ship) => {
+  const pullMult = game?.reimagined ? (factionTrait(ship, game)?.tractorPullMultiplier ?? 1) : 1;
+  return Math.round(systemUnits(ship, 'tractor') * TRACTOR_PULL_PER_UNIT * powerEffect(game, ship, 'tractor') * pullMult * 100) / 100;
+};
+
 /** Operations decouple engine travel from world bounds; ordinary rules stay exact. */
 export const movementCapacity = (game, ship) => {
   const effectiveness = powerEffect(game, ship, 'engines');
@@ -880,28 +928,46 @@ export const movementCapacity = (game, ship) => {
     ? systemUnits(ship, 'engines') * ENGINE_MOVE_PER_UNIT * game.operation.movementScale * effectiveness
     : engineCapacity(ship, game.gridSize ?? GRID_SIZE, effectiveness, game.reimagined ? MOVE.scaleCap : null);
   const pair = maintainedTowPair(game, ship.id);
-  return pair?.tug.id === ship.id
-    ? Math.min(capacity, systemUnits(ship, 'tractor') * TRACTOR_PULL_PER_UNIT * powerEffect(game, ship, 'tractor')) : capacity;
+  if (pair?.tug.id !== ship.id) return capacity;
+  const pull = tractorPullOf(game, ship);
+  // Tractor Slingshot (Stream 4): when towing an operational friendly hull with
+  // `slingshot: true`, its working engines combine with the tug's tractor pull
+  // (capped by the tug's own drive speed) so fast cruisers/scouts can sling
+  // slower artillery hulls across the field. Standard rescue/maintained tows keep
+  // the exact tractor-pull speed limit.
+  if (pair.link.slingshot && systemUnits(pair.target, 'engines') > 0 && powerEffect(game, pair.target, 'engines') > 0) {
+    const fieldScale = game.operation?.version === 1 ? game.operation.movementScale : (game.gridSize ?? GRID_SIZE) / GRID_SIZE;
+    const passengerSpeed = game.operation?.version === 1
+      ? systemUnits(pair.target, 'engines') * ENGINE_MOVE_PER_UNIT * game.operation.movementScale * powerEffect(game, pair.target, 'engines')
+      : engineCapacity(pair.target, game.gridSize ?? GRID_SIZE, powerEffect(game, pair.target, 'engines'), game.reimagined ? MOVE.scaleCap : null);
+    return Math.min(capacity, Math.round(passengerSpeed + pull * fieldScale));
+  }
+  return Math.min(capacity, pull);
 };
 
-/** Ordinary manual ownership remains separate from prototype fleet ownership. */
+/** Ordinary manual ownership remains separate from prototype/fleet rescue ownership. */
 export const maintainedTowLinks = (game) => !game?.reimagined ? [] : [
   ...(game.maintainedTow ? [game.maintainedTow] : []),
   ...(game.operation?.version === 1 && !game.realtime ? Object.values(game.operation.tows ?? {}) : []),
+  ...(!game.realtime && game.fleetTows ? Object.values(game.fleetTows) : []),
 ];
 
 export const maintainedTowPairs = (game) => maintainedTowLinks(game).map((link) => maintainedTowPair(game, link.tugId)).filter(Boolean);
 
 export const maintainedTowPair = (game, tugId = game?.playerShipId) => {
-  const delegated = game?.reimagined && game.operation?.version === 1 && !game.realtime && game.operation.tows?.[tugId];
+  const opDelegated = game?.reimagined && game.operation?.version === 1 && !game.realtime && game.operation.tows?.[tugId];
+  const fleetDelegated = game?.reimagined && !game.realtime && !opDelegated && game.fleetTows?.[tugId];
+  const delegated = opDelegated || fleetDelegated || null;
   const link = game?.reimagined && (delegated || (game.maintainedTow?.tugId === tugId ? game.maintainedTow : null));
   if (!link || !Number.isFinite(link.offsetX) || !Number.isFinite(link.offsetY)) return null;
   const tug = getShip(game, link.tugId), target = getShip(game, link.targetId);
   if (!isActive(tug) || !isActive(target) || tug.id === target.id
-    || (delegated ? game.operation.result || tug.faction !== 'Federation' || tug.id === game.playerShipId || game.orders?.[tug.id]?.type !== 'rescue' || game.orders[tug.id].targetId !== target.id : tug.id !== game.playerShipId)
+    || (opDelegated ? game.operation.result || tug.faction !== 'Federation' || tug.id === game.playerShipId || game.orders?.[tug.id]?.type !== 'rescue' || game.orders[tug.id].targetId !== target.id
+      : fleetDelegated ? tug.id === game.playerShipId || game.orders?.[tug.id]?.type !== 'rescue' || game.orders[tug.id].targetId !== target.id
+        : tug.id !== game.playerShipId)
     || tug.faction !== target.faction || tug.crew <= 0 || target.crew <= 0 || isImmovable(tug) || isImmovable(target) || isDrone(tug) || isDrone(target)
     || target.tractorBy !== tug.id || isTractorHeld(game, tug) || systemUnits(tug, 'tractor') <= 0
-    || powerEffect(game, tug, 'tractor') <= 0 || distance(tug, target) > RANGES.tractor + 1e-7
+    || powerEffect(game, tug, 'tractor') <= 0 || distance(tug, target) > weaponRange(game, tug, 'tractor') + 1e-7
     || Math.hypot(link.offsetX, link.offsetY) < 5
     || Math.abs(target.x - tug.x - link.offsetX) > 1e-6 || Math.abs(target.y - tug.y - link.offsetY) > 1e-6) return null;
   return { tug, target, link };
@@ -930,15 +996,25 @@ const canStillAct = (game, ship) => {
   // A ship ordered to hold will not use its engines, so it counts as immobile: a
   // fleet holding station against an enemy that cannot reach it is as hopeless as
   // one that ran out of engines, and without this the war would never end.
-  if (orderFor(game, ship.id)?.type !== 'hold' && systemUnits(ship, 'engines') > 0) return true;
+  // Stream 4: check actual `movementCapacity(game, ship) > 0` so a reactor-dead
+  // hull with zero engine power is never counted as mobile (Classic parity:
+  // `movementCapacity > 0` iff `systemUnits(ship, 'engines') > 0` outside Reimagined).
+  if (orderFor(game, ship.id)?.type !== 'hold' && movementCapacity(game, ship) > 0) return true;
+  const tractorActive = systemUnits(ship, 'tractor') > 0 && powerEffect(game, ship, 'tractor') > 0;
   const reach = Math.max(
-    systemUnits(ship, 'phasers') > 0 ? RANGES.phasers : 0,
+    systemUnits(ship, 'phasers') > 0 ? weaponRange(game, ship, 'phasers') : 0,
     systemUnits(ship, 'photons') > 0 ? RANGES.photons : 0,
-    systemUnits(ship, 'tractor') > 0 ? RANGES.tractor : 0,
+    systemUnits(ship, 'ion') > 0 ? RANGES.ion : 0,
+    systemUnits(ship, 'spread') > 0 ? RANGES.spread : 0,
+    tractorActive ? weaponRange(game, ship, 'tractor') : 0,
     blastRadius(ship, game),
   );
   const hostileInRange = game.ships
-    .some((other) => other.status === 'active' && other.faction !== ship.faction && !isNeutral(other) && distance(ship, other) <= reach);
+    .some((other) => other.status === 'active'
+      && other.faction !== ship.faction
+      && !isNeutral(other)
+      && distance(ship, other) <= reach
+      && (!game.reimagined || !nebulaHides(game, ship, other) || distance(ship, other) <= blastRadius(ship, game)));
   if (hostileInRange) return true;
   return systemUnits(ship, 'transporter') > 0
     && game.ships.some((other) => other.status === 'vacant' && distance(ship, other) <= sensorRange(game, ship, 'transporter'));
@@ -1003,6 +1079,28 @@ export const radioReaches = (game, relay, ship) => {
 };
 
 /**
+ * Whether a held relay node's subspace transceiver reaches `ship` (Stream 4).
+ * A hull inside an ion-storm core neither sends nor hears; in the ring coverage
+ * halves; inside a nebula outside the relay's base reveal range the signal fades.
+ */
+export const relayRadioCovers = (game, relay, ship) => {
+  if (!game?.reimagined || !relay || !ship) return false;
+  const storm = radioStormFactor(game, ship);
+  if (storm <= 0) return false;
+  if (distance(relay, ship) > TERRAIN.relayRadioRange * storm) return false;
+  if (isSensorPingActive(game, ship)) return true;
+  const cover = (game.terrain ?? []).find((feature) => feature.type === 'nebula' && distance(ship, feature) <= feature.radius);
+  if (cover && distance(relay, cover) > cover.radius && distance(relay, ship) > TERRAIN.nebulaRevealRange) return false;
+  return true;
+};
+
+/** Held relay nodes belonging to `faction` (Reimagined only). */
+export const heldRelaysOf = (game, faction) => {
+  if (!game?.reimagined || !faction || !game.held) return [];
+  return (game.terrain ?? []).filter((feature) => feature.type === 'relay' && game.held[feature.id] === faction);
+};
+
+/**
  * Whether an order can reach a ship this stardate. Contact comes from the sending
  * ship's own radio hardware, with Xanadu relaying when it can hear both ends — so
  * a damaged radio makes you a slower admiral, the same way it makes the battle
@@ -1010,13 +1108,28 @@ export const radioReaches = (game, relay, ship) => {
  * (15b), and a hull inside an ion storm's core is unreachable outright while one
  * in the ring hears at half reach (15d), so camping in a hazard costs you orders
  * as well as visibility.
+ *
+ * Stream 4 (Relay Radio Extension): holding a Relay Node extends instant radio
+ * reach across `TERRAIN.relayRadioRange` around each held node, so orders and
+ * distress/capture traffic around held relays land immediately even far from
+ * Xanadu whenever the sender's own radio is operational and not core-jammed.
  */
 export const inRadioContact = (game, from, to) => {
   if (!from || !to) return false;
   if (from.id === to.id) return true;
   if (radioReaches(game, from, to)) return true;
   const xanadu = getShip(game, 'xanadu');
-  return Boolean(xanadu) && xanadu.status === 'active' && radioReaches(game, xanadu, from) && radioReaches(game, xanadu, to);
+  if (Boolean(xanadu) && xanadu.status === 'active' && radioReaches(game, xanadu, from) && radioReaches(game, xanadu, to)) {
+    return true;
+  }
+  if (game?.reimagined && from.faction === to.faction) {
+    const senderLive = sensorRange(game, from, 'radio') * radioStormFactor(game, from) > 0;
+    if (senderLive) {
+      const relays = heldRelaysOf(game, from.faction);
+      if (relays.some((relay) => relayRadioCovers(game, relay, to))) return true;
+    }
+  }
+  return false;
 };
 
 /** The standing order a ship is acting on, or null when it follows fleet default. */
@@ -1079,53 +1192,151 @@ const relayPowerBonus = (game, ship) => {
  */
 export const reactorOutput = (ship, game = null) => systemUnits(ship, 'reactor') * POWER.perUnit + relayPowerBonus(game, ship);
 
-/** Normalize an allocation to non-negative integers summing to at most the budget. */
+/**
+ * Proportional largest-remainder reactor allocation clamp (Stream 4).
+ * Replaces array-order greedy clamping so damaged reactors scale every sink
+ * proportionally instead of zeroing engines/sensors/tractor into bricks.
+ * Whenever `budget >= 2` and the requested allocation includes `engines > 0`,
+ * preserves at least 1 engine point so half-reactor ships remain mobile.
+ */
 const clampAllocation = (allocation, budget) => {
+  const cap = Math.max(0, Math.floor(Number(budget) || 0));
+  const wants = {};
+  let totalWant = 0;
+  for (let i = 0; i < POWER_SINKS.length; i += 1) {
+    const sink = POWER_SINKS[i];
+    const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
+    wants[sink] = want;
+    totalWant += want;
+  }
+  if (cap <= 0 || totalWant <= 0) {
+    return Object.fromEntries(POWER_SINKS.map((sink) => [sink, 0]));
+  }
+  if (totalWant <= cap) return wants;
+
+  const exact = {};
   const out = {};
   let spent = 0;
   for (let i = 0; i < POWER_SINKS.length; i += 1) {
     const sink = POWER_SINKS[i];
-    const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
-    const value = Math.min(want, Math.max(0, budget - spent));
-    out[sink] = value;
-    spent += value;
+    const val = (wants[sink] * cap) / totalWant;
+    exact[sink] = val;
+    out[sink] = Math.floor(val);
+    spent += out[sink];
+  }
+  const byRemainder = POWER_SINKS
+    .map((sink, index) => ({ sink, index, frac: exact[sink] - out[sink] }))
+    .sort((a, b) => b.frac - a.frac || a.index - b.index);
+  let rem = cap - spent;
+  for (let i = 0; rem > 0 && i < byRemainder.length; i += 1) {
+    const { sink } = byRemainder[i];
+    if (out[sink] < wants[sink]) {
+      out[sink] += 1;
+      rem -= 1;
+    }
+  }
+  if (cap >= 2 && wants.engines > 0 && out.engines === 0) {
+    const donor = POWER_SINKS
+      .filter((sink) => sink !== 'engines' && out[sink] > 0)
+      .sort((a, b) => out[b] - out[a] || (exact[a] - out[a]) - (exact[b] - out[b]) || POWER_SINKS.indexOf(b) - POWER_SINKS.indexOf(a))[0];
+    if (donor) {
+      out[donor] -= 1;
+      out.engines = 1;
+    }
   }
   return out;
 };
 
-const allocatedSink = (allocation, budget, targetSink) => {
+/**
+ * Active Relay Overcharge (Stream 4): scales a base profile UP toward
+ * `POWER.overcharge` (1.5x per sink) using any spare budget in `priority` order.
+ * Sinks whose base profile is explicitly 0 stay 0 when `respectZero` is true
+ * (e.g. Bloc never invests surplus in tractor). When budget < sum(base),
+ * delegates cleanly to proportional `clampAllocation`.
+ */
+const overchargeAllocation = (base, budget, priority = POWER_SINKS, { respectZero = true } = {}) => {
+  const clamped = clampAllocation(base, budget);
+  const cap = Math.max(0, Math.floor(Number(budget) || 0));
   let spent = 0;
-  for (let i = 0; i < POWER_SINKS.length; i += 1) {
-    const sink = POWER_SINKS[i];
-    const want = Math.max(0, Math.floor(Number(allocation?.[sink]) || 0));
-    const value = Math.min(want, Math.max(0, budget - spent));
-    if (sink === targetSink) return value;
-    spent += value;
+  for (let i = 0; i < POWER_SINKS.length; i += 1) spent += clamped[POWER_SINKS[i]];
+  let surplus = cap - spent;
+  if (surplus <= 0) return clamped;
+  const out = { ...clamped };
+  for (let i = 0; i < priority.length && surplus > 0; i += 1) {
+    const sink = priority[i];
+    if (!POWER_SINKS.includes(sink)) continue;
+    if (respectZero && (Number(base?.[sink]) || 0) <= 0) continue;
+    const maxSink = Math.floor((POWER.need[sink] ?? 0) * POWER.overcharge);
+    const room = Math.max(0, maxSink - (out[sink] ?? 0));
+    if (room <= 0) continue;
+    const give = Math.min(room, surplus);
+    out[sink] += give;
+    surplus -= give;
   }
-  return 0;
+  return out;
 };
 
 /** Clamp a requested allocation to a hull's reactor budget, relay bonus included. */
 export const clampPowerAllocation = (allocation, ship, game = null) => clampAllocation(allocation, reactorOutput(ship, game));
 
-const rawPowerSource = (game, ship) => {
-  const stored = game?.power?.[ship?.id];
-  if (stored) return stored;
-  if (game?.reimagined && ship && ship.id !== game.playerShipId) {
-    const profile = POWER.profiles?.[ship.faction];
-    if (profile) return profile;
+/**
+ * Computes an allocation that distributes any unspent reactor/relay surplus on
+ * `ship` up toward `POWER.overcharge` in `priority` order — exported for player
+ * one-click surplus distribution and Stream 5 UI wiring.
+ */
+export const distributePowerSurplus = (game, ship, priority = null) => {
+  if (!ship) return Object.fromEntries(POWER_SINKS.map((sink) => [sink, 0]));
+  const current = powerAllocation(game, ship);
+  const baseOrder = Array.isArray(priority) && priority.length
+    ? priority
+    : (POWER.overchargePriority?.[ship.faction] ?? POWER.overchargePriority.Federation);
+  const order = [...baseOrder, ...POWER_SINKS.filter((sink) => !baseOrder.includes(sink))];
+  return overchargeAllocation(current, reactorOutput(ship, game), order, { respectZero: false });
+};
+
+/**
+ * Auto-distributes unspent reactor/relay surplus onto the player's flagship
+ * (and any manually-configured friendly hulls in `faction`) in one pure call.
+ */
+export const autoDistributeFleetSurplus = (game, faction = FACTIONS.FEDERATION) => {
+  if (!game?.reimagined) return game;
+  const power = { ...(game.power ?? {}) };
+  let changed = false;
+  for (const ship of game.ships) {
+    if (!isActive(ship) || ship.faction !== faction) continue;
+    if (ship.id !== game.playerShipId && !power[ship.id]) continue;
+    const current = powerAllocation(game, ship);
+    const boosted = distributePowerSurplus(game, ship);
+    if (POWER_SINKS.some((sink) => boosted[sink] !== current[sink])) {
+      power[ship.id] = boosted;
+      changed = true;
+    }
   }
-  return POWER.need;
+  return changed ? { ...game, power } : game;
 };
 
 /**
  * The allocation a hull is running: its stored one if the player set it, otherwise an
- * AI hull in a Reimagined war runs its alliance's doctrine profile, and anything else
- * (the player's command ship, or a classic war) runs the flat per-class
- * default — each sink at its need, so an untouched hull runs every sink at 1.0x. The
- * result is always clamped to the hull's live reactor budget, so damage shrinks it.
+ * AI hull in a Reimagined war runs its alliance's doctrine profile (with Active Relay
+ * Overcharge spending spare reactor/relay budget up toward 1.5x in doctrine priority
+ * order), and anything else (the player's command ship, or a classic war) runs the
+ * flat per-class default — each sink at its need, so an untouched hull runs every sink
+ * at 1.0x. The result is always proportionally clamped to the hull's live reactor
+ * budget, so damage scales sinks evenly instead of zeroing engines.
  */
-export const powerAllocation = (game, ship) => clampAllocation(rawPowerSource(game, ship), reactorOutput(ship, game));
+export const powerAllocation = (game, ship) => {
+  const budget = reactorOutput(ship, game);
+  const stored = game?.power?.[ship?.id];
+  if (stored) return clampAllocation(stored, budget);
+  if (game?.reimagined && ship && ship.id !== game.playerShipId) {
+    const profile = POWER.profiles?.[ship.faction];
+    if (profile) {
+      const priority = POWER.overchargePriority?.[ship.faction] ?? POWER_SINKS;
+      return overchargeAllocation(profile, budget, priority, { respectZero: true });
+    }
+  }
+  return clampAllocation(POWER.need, budget);
+};
 
 /**
  * A sink's effectiveness multiplier: `allocated / need`, clamped to `[0, overcharge]`.
@@ -1136,7 +1347,7 @@ export const powerEffect = (game, ship, sink) => {
   if (!game?.reimagined) return 1;
   const need = POWER.need[sink] ?? 0;
   if (need <= 0) return 1;
-  const allocated = allocatedSink(rawPowerSource(game, ship), reactorOutput(ship, game), sink);
+  const allocated = powerAllocation(game, ship)[sink] ?? 0;
   return Math.min(POWER.overcharge, allocated / need) * manningEffect(game, ship, sink);
 };
 
@@ -1158,38 +1369,110 @@ export const manningEffect = (game, ship, sink) => {
   return PRIZE.manningPenalty;
 };
 
+/** Whether an active sensor ping is live on `ship` this stardate (Stream 4, Reimagined only). */
+export const isSensorPingActive = (game, ship) => Boolean(
+  game?.reimagined && ship && Number.isFinite(ship.pingedTurn)
+  && game.turn >= ship.pingedTurn && game.turn - ship.pingedTurn < SENSORS.pingDuration,
+);
+
+/** The drone wing command active for a carrier or one of its drones (Stream 4, Reimagined only). */
+export const droneModeOf = (game, ship) => {
+  const carrierId = ship?.droneOf ?? ship?.id;
+  const entry = game?.reimagined && carrierId ? game.droneModes?.[carrierId] : null;
+  if (!entry || !DRONE_MODES.includes(entry.mode)) return { mode: 'screen', targetId: null };
+  return { mode: entry.mode, targetId: entry.targetId ?? null };
+};
+
 /**
- * Sensor reach under power management: the hardware range scaled by the sensors sink.
- * Identical to `systemRange` outside a Reimagined war (where `powerEffect` is 1), so
- * fog of war, scans, radio, and transporter reach are unchanged for a classic
- * war. Every sensor consumer reads this rather than `systemRange` so the
- * mapper fog and the `7`/`9`/scan reports never disagree.
+ * Sensor reach under power management: the hardware range scaled by the sensors sink,
+ * and boosted by `SENSORS.pingRangeMultiplier` (1.5x) on scanner/mapper during an
+ * Active Sensor Ping. Identical to `systemRange` outside a Reimagined war (where
+ * `powerEffect` is 1 and pings never exist), so fog of war, scans, radio, and
+ * transporter reach are unchanged for a classic war.
  */
-export const sensorRange = (game, ship, system) => systemRange(ship, system) * powerEffect(game, ship, 'sensors');
+export const sensorRange = (game, ship, system) => {
+  const base = systemRange(ship, system) * powerEffect(game, ship, 'sensors');
+  if ((system === 'scanner' || system === 'mapper') && isSensorPingActive(game, ship)) {
+    return base * SENSORS.pingRangeMultiplier;
+  }
+  return base;
+};
+
+/**
+ * Effective sensor detection range against a specific target (Stream 4):
+ * halves scanner/mapper detection range when `target` is running `'silent'`
+ * (and not actively pinging), while an active ping on `target` keeps full reach.
+ */
+export const effectiveDetectionRange = (game, observer, system, target = null) => {
+  const base = sensorRange(game, observer, system);
+  if (!game?.reimagined || !target || (system !== 'scanner' && system !== 'mapper')) return base;
+  if (isSensorPingActive(game, target)) return base;
+  if (stanceOf(game, target) === 'silent') return base * SENSORS.silentSignatureFactor;
+  return base;
+};
 
 /** Reads an allocation as the console would: "shields 4, weapons 6, engines 4, ...". */
 export const describePower = (allocation) => POWER_SINKS.map((sink) => `${sink} ${allocation?.[sink] ?? 0}`).join(', ');
 
 /**
- * How deep an outside sensor sees into a nebula (15b): a short base reveal that
- * scales with the observer's sensors effectiveness, so the sensors power sink is a
- * real counter to nebula camping — overcharging pierces further, with no hard cap
- * beyond the sink's own saturation.
+ * How deep an outside sensor sees into a nebula (15b + Stream 4): a short base
+ * reveal that scales with the observer's sensors effectiveness, doubles during
+ * an Active Sensor Ping, shifts by Cabal's `-2` gravitic signature when `target`
+ * is provided, and halves against a hull running `'silent'`. Backwards-compatible
+ * when called with 2 arguments.
  */
-export const nebulaRevealRange = (game, observer) => TERRAIN.nebulaRevealRange * powerEffect(game, observer, 'sensors');
+export const nebulaRevealRange = (game, observer, target = null) => {
+  let range = TERRAIN.nebulaRevealRange * powerEffect(game, observer, 'sensors');
+  if (isSensorPingActive(game, observer)) range *= SENSORS.pingNebulaMultiplier;
+  if (game?.reimagined && target) {
+    const delta = factionTrait(target, game)?.nebulaSignatureDelta ?? 0;
+    if (delta !== 0) range = Math.max(2, range + delta);
+    if (stanceOf(game, target) === 'silent' && !isSensorPingActive(game, target)) {
+      range *= SENSORS.silentSignatureFactor;
+    }
+  }
+  return range;
+};
+
+const directLinkForScout = (game, observer, scout) => {
+  const reach = sensorRange(game, observer, 'radio') * radioStormFactor(game, observer);
+  const scoutStorm = radioStormFactor(game, scout);
+  if (reach > 0 && scoutStorm > 0 && distance(observer, scout) <= reach * scoutStorm) return true;
+  const xanadu = getShip(game, 'xanadu');
+  if (xanadu && isActive(xanadu)) {
+    const xReach = sensorRange(game, xanadu, 'radio') * radioStormFactor(game, xanadu);
+    if (xReach > 0 && distance(xanadu, observer) <= xReach * radioStormFactor(game, observer)
+      && distance(xanadu, scout) <= xReach * scoutStorm) return true;
+  }
+  return reach > 0 && heldRelaysOf(game, observer.faction).some((relay) => relayRadioCovers(game, relay, scout));
+};
 
 /**
  * Whether a nebula hides `target` from `observer`: the target sits inside a nebula
  * the observer is not inside, beyond the observer's reveal range. Hulls sharing the
- * nebula see each other normally. Terrain is `[]` outside a Reimagined war, so this
- * always answers false there and the calibrated sensor reaches are untouched.
+ * nebula see each other normally. An active sensor ping on `target` exposes its
+ * bearing even through nebula cover, and friendly carrier drones tasked to `'scout'`
+ * relay contacts they spot inside or close to the nebula. Terrain is `[]` outside a
+ * Reimagined war, so this always answers false there and Classic parity holds.
  */
 export const nebulaHides = (game, observer, target) => {
   if (!observer || !target || observer.id === target.id) return false;
+  if (isSensorPingActive(game, target)) return false;
   const cover = (game?.terrain ?? []).find((feature) => feature.type === 'nebula' && distance(target, feature) <= feature.radius);
   if (!cover) return false;
   if (distance(observer, cover) <= cover.radius) return false;
-  return distance(observer, target) > nebulaRevealRange(game, observer);
+  if (distance(observer, target) <= nebulaRevealRange(game, observer, target)) return false;
+  if (game?.reimagined && game.droneModes) {
+    const spotted = (game.ships ?? []).some((ally) => isActive(ally)
+      && isDrone(ally)
+      && ally.faction === observer.faction
+      && droneModeOf(game, ally).mode === 'scout'
+      && (distance(ally, cover) <= cover.radius || distance(ally, target) <= nebulaRevealRange(game, ally, target))
+      && distance(ally, target) <= effectiveDetectionRange(game, ally, 'mapper', target)
+      && directLinkForScout(game, observer, ally));
+    if (spotted) return false;
+  }
+  return true;
 };
 
 /**
@@ -1224,41 +1507,59 @@ export const radioStormFactor = (game, ship) => {
  * Reimagined war (see `stanceOf`).
  */
 const doctrineStance = (game, ship) => {
+  if (orderFor(game, ship.id)?.type === 'withdraw') return 'evasive';
   const doctrine = PERSONALITIES[ship.faction];
   if (!doctrine) return 'standard';
   const capacity = shieldCapacity(ship);
   if (capacity > 0 && doctrine.retreatBelow > 0 && ship.shields <= capacity * doctrine.retreatBelow) {
     return 'evasive';
   }
-  return doctrine.stance ?? 'standard';
+  const base = doctrine.stance ?? 'standard';
+  if (base === 'firing' && Number.isFinite(ship.harassedTurn) && game.turn - ship.harassedTurn <= 1) {
+    return 'standard';
+  }
+  return base;
 };
 
 /**
- * The combat stance a hull is holding (round 21), mirroring `powerAllocation`: the
- * player's stored choice if one is set, otherwise an AI hull in a Reimagined war
- * runs its doctrine stance, and anything else — the player's own command ship
- * before the dial is moved, or any classic war — holds neutral
- * `standard`. The stance biases the shared `volleyMissChance` roll; `standard`
- * contributes nothing, so a classic war keeps the calibrated accuracy.
+ * The combat stance a hull is holding (round 21 + Stream 4), mirroring
+ * `powerAllocation`: the player's stored choice if one is set, otherwise an AI
+ * hull in a Reimagined war runs its doctrine stance (auto-shifting to `evasive`
+ * under `withdraw`), and anything else — the player's own command ship before
+ * the dial is moved, or any classic war — holds neutral `standard`. Drone
+ * harassment (`harassedTurn`) disrupts `'firing'` back down to `'standard'`.
  */
 export const stanceOf = (game, ship) => {
   if (!game?.reimagined || !ship) return 'standard';
   const stored = game.stances?.[ship.id];
-  if (stored && STANCES.includes(stored)) return stored;
+  if (stored && STANCES.includes(stored)) {
+    if (stored === 'firing' && Number.isFinite(ship.harassedTurn) && game.turn - ship.harassedTurn <= 1) {
+      return 'standard';
+    }
+    return stored;
+  }
   if (ship.id !== game.playerShipId) return doctrineStance(game, ship);
+  if (orderFor(game, ship.id)?.type === 'withdraw' && (game.resigned || game.autoConn)) return 'evasive';
   return 'standard';
 };
 
 /**
- * The miss chance for one volley (15c + 15d + round 21): the calibrated base, plus
- * the asteroid-cover penalty when the straight shot line crosses a field, plus the
- * storm-ring penalty when the shooter fights from inside one, plus the combat-stance
- * terms — the shooter's stance biases its own accuracy and the target's stance
- * biases how hard it is to hit. Shared by the player's volleys and the autopilots'.
- * Every added term is 0 outside a Reimagined war (terrain is [], stances are all
- * `standard`), and the clamp is an identity at the calibrated base, so a classic
- * volley keeps its exact miss chance — parity holds. Clamped to
- * `[STANCE.missFloor, STANCE.missCeil]` so no pairing is a certain hit or miss.
+ * Asteroid-cover miss penalty for `shooter` firing at `target` (15c + Stream 4):
+ * Bloc's `capacitors` trait halves the cover penalty (0.125 instead of 0.25).
+ * Always 0 outside Reimagined (terrain is []).
+ */
+export const asteroidCoverMissFor = (game, shooter, target) => {
+  if (!segmentCrossesFeature(game, shooter, target, 'asteroids')) return 0;
+  const factor = game?.reimagined ? (factionTrait(shooter, game)?.asteroidCoverFactor ?? 1) : 1;
+  return TERRAIN.asteroidCoverMiss * factor;
+};
+
+/**
+ * The miss chance for one volley (15c + 15d + round 21 + Stream 4): the calibrated
+ * base, plus the asteroid-cover penalty (halved for Bloc capacitors) when the
+ * straight shot line crosses a field, plus the storm-ring penalty when the shooter
+ * fights from inside one, plus the combat-stance terms. Every added term is 0 outside
+ * a Reimagined war, so a classic volley keeps its exact calibrated miss chance.
  */
 export const volleyMissChance = (game, shooter, target) => {
   const stance = stanceOf(game, shooter);
@@ -1269,7 +1570,7 @@ export const volleyMissChance = (game, shooter, target) => {
   const selfMiss = maneuvering && stance === 'firing' ? 0 : (STANCE.selfMiss[stance] ?? 0);
   const composite = maneuvering && stance !== 'evasive' ? MANEUVER.compositeMiss : 0;
   const total = MISS_CHANCE
-    + (segmentCrossesFeature(game, shooter, target, 'asteroids') ? TERRAIN.asteroidCoverMiss : 0)
+    + asteroidCoverMissFor(game, shooter, target)
     + (ionStormZone(game, shooter) === 'ring' ? TERRAIN.ionStormRingMiss : 0)
     + selfMiss
     + composite
@@ -1294,10 +1595,11 @@ export const bearingDeg = (from, to) => normalizeDegrees((Math.atan2(to.y - from
  * rounded so the breakdown invariant `sum(arcs) === total` holds exactly for any
  * pool. Ties break by `ARCS` order, so the split is deterministic — no RNG.
  */
-export const arcSplit = (total) => {
+export const arcSplit = (total, weights = ARC.weights) => {
   const pool = Math.max(0, Math.floor(Number(total) || 0));
-  const weightSum = ARCS.reduce((sum, arc) => sum + ARC.weights[arc], 0);
-  const exact = ARCS.map((arc) => (pool * ARC.weights[arc]) / weightSum);
+  const w = weights ?? ARC.weights;
+  const weightSum = ARCS.reduce((sum, arc) => sum + (w[arc] ?? ARC.weights[arc]), 0);
+  const exact = ARCS.map((arc) => (pool * (w[arc] ?? ARC.weights[arc])) / weightSum);
   const arcs = {};
   let spent = 0;
   exact.forEach((value, index) => {
@@ -1341,8 +1643,8 @@ export const deductArcsProportionally = (arcs, loss) => {
   return next;
 };
 
-/** The per-arc capacity ceiling of a hull: the weighted split of its class pool. */
-export const arcCapacities = (ship) => arcSplit(shieldCapacity(ship));
+/** The per-arc capacity ceiling of a hull: the weighted split of its class pool, honoring faction traits. */
+export const arcCapacities = (ship) => arcSplit(shieldCapacity(ship), factionTrait(ship)?.arcWeights ?? ARC.weights);
 
 /**
  * The arc a hull's shield recovery is focused on (round 23): the player's stored
@@ -1398,7 +1700,7 @@ export const hasArcs = (game, ship) => Boolean(game?.reimagined) && Boolean(ship
  * no `arcs`, so its current total is re-split on the weighted shares. Null for a
  * hull that does not fight with arcs.
  */
-export const arcsOf = (game, ship) => (hasArcs(game, ship) ? (ship.arcs ?? arcSplit(ship.shields ?? 0)) : null);
+export const arcsOf = (game, ship) => (hasArcs(game, ship) ? (ship.arcs ?? arcSplit(ship.shields ?? 0, factionTrait(ship, game)?.arcWeights ?? ARC.weights)) : null);
 
 /**
  * A hull's facing in degrees, old saves tolerated: one serialized before round 23
@@ -1541,7 +1843,7 @@ export const ensureScars = (game) => {
  * hull is moved exactly as before, so a classic move stays
  * byte-identical.
  */
-export const applyHeading = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
+export const applyHeading = (game, ship, x, y, maxTurn = turnRateOf(game, ship)) => {
   const moved = { ...ship, x, y };
   if (!hasArcs(game, ship) || (ship.x === x && ship.y === y)) return moved;
   return { ...moved, facing: turnToward(ship.facing, bearingDeg(ship, moved), maxTurn) };
@@ -1554,7 +1856,7 @@ export const applyHeading = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
  * zero-displacement turn keeps the last heading. Slice 3: the turn is rate
  * limited like every other facing change.
  */
-export const facePoint = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => {
+export const facePoint = (game, ship, x, y, maxTurn = turnRateOf(game, ship)) => {
   if (!hasArcs(game, ship) || (ship.x === x && ship.y === y)) return ship;
   return { ...ship, facing: turnToward(ship.facing, bearingDeg(ship, { x, y }), maxTurn) };
 };
@@ -1571,16 +1873,17 @@ export const shortestAngleDelta = (from, to) => {
 
 /**
  * Remaining helm turn allowance (in degrees) for `ship` in the current stardate.
- * Reimagined hulls of the line turn at most `MANEUVER.turnRate` (120°) per
- * stardate across both helm orders and maneuvers. Returns null outside Reimagined
- * or for drones (which carry no facing); classic ships never gain any turn-budget
- * state.
+ * Reimagined hulls of the line turn at most `turnRateOf(game, ship)` (120° base;
+ * 150° Axis overdrive; 90° Bloc capacitors) per stardate across both helm orders
+ * and maneuvers. Returns null outside Reimagined or for drones (which carry no
+ * facing); classic ships never gain any turn-budget state.
  */
 export const turnBudgetRemaining = (game, ship) => {
   if (!hasArcs(game, ship)) return null;
+  const rate = turnRateOf(game, ship);
   const entry = game?.turnBudget?.[ship.id];
-  if (!entry) return MANEUVER.turnRate;
-  const budget = Number.isFinite(entry.budget) ? Math.max(0, Math.min(MANEUVER.turnRate, entry.budget)) : MANEUVER.turnRate;
+  if (!entry) return rate;
+  const budget = Number.isFinite(entry.budget) ? Math.max(0, Math.min(rate, entry.budget)) : rate;
   const origin = Number.isFinite(entry.origin) ? normalizeDegrees(entry.origin) : facingOf(game, ship);
   const used = Math.abs(shortestAngleDelta(origin, facingOf(game, ship)));
   return Math.max(0, Math.round(budget - used));
@@ -1606,7 +1909,7 @@ export const turnToward = (facing, bearing, degrees) => {
  * destination, which is the pop the round-31 play-test caught. Drones have no
  * facing; a zero-displacement plot keeps the last heading.
  */
-export const plotCourse = (game, ship, x, y, maxTurn = MANEUVER.turnRate) => ({ ...facePoint(game, ship, x, y, maxTurn), dest: { x, y } });
+export const plotCourse = (game, ship, x, y, maxTurn = turnRateOf(game, ship)) => ({ ...facePoint(game, ship, x, y, maxTurn), dest: { x, y } });
 
 /**
  * The friendly starbase this hull is docked at, if any — close enough, and healthy
@@ -1633,16 +1936,29 @@ export const appendLog = (entries, additions) => [...(entries ?? []), ...additio
 export const describeOrder = (game, order) => {
   if (!order) return 'concentrate with the fleet';
   const name = order.targetId ? getShip(game, order.targetId)?.name ?? 'that ship' : null;
+  const inOperation = game?.operation?.version === 1;
   switch (order.type) {
     case 'hold': return 'hold position';
-    case 'recover': return `recover ${name ?? 'Wayfarer'}, commit up to 10 crew, and withdraw through the extraction beacon`;
-    case 'rescue': return `rescue ${name ?? 'Sentinel'} through the extraction beacon`;
+    case 'recover': return inOperation
+      ? `recover ${name ?? 'Wayfarer'}, commit up to 10 crew, and withdraw through the extraction beacon`
+      : `recover ${name ?? 'derelict'} and escort it toward dockyard`;
+    case 'rescue': return inOperation
+      ? `rescue ${name ?? 'Sentinel'} through the extraction beacon`
+      : `rescue ${name ?? 'friendly hull'} toward dockyard`;
     case 'withdraw': return 'withdraw toward Xanadu';
     case 'escort': return `escort ${name}`;
     case 'intercept': return `intercept ${name}`;
     case 'screen': return `screen ${name}`;
     case 'board': return `board ${name}`;
     case 'launch': return 'launch its drones when the enemy closes';
+    case 'relay': {
+      const relayId = order.relayId ?? order.targetId;
+      const relay = (game?.terrain ?? []).find((f) => f.type === 'relay' && f.id === relayId);
+      return relay ? `hold relay node ${relay.id} (${relay.x},${relay.y})` : `hold relay node ${relayId ?? ''}`.trim();
+    }
+    case 'rally': return Number.isFinite(order.x) && Number.isFinite(order.y)
+      ? `rally to ${order.x},${order.y}`
+      : 'rally to waypoint';
     default: return 'concentrate with the fleet';
   }
 };

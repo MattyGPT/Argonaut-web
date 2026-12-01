@@ -1,5 +1,5 @@
 import { FACTIONS } from './constants.js';
-import { arcSplit, createGame, createShip, distance, getShip, inRadioContact, isActive, maintainedTowPair, maintainedTowPairs, nebulaHides, sensorRange, systemUnits } from './state.js';
+import { arcSplit, createGame, createShip, distance, effectiveDetectionRange, getShip, inRadioContact, isActive, maintainedTowPair, maintainedTowPairs, nebulaHides, systemUnits } from './state.js';
 import { reconcileMaintainedTow } from './maintained-tow.js';
 import { createRng } from './rng.js';
 import { allocateBattleId, emitBattleRecord, enableBattleRecords, snapshotShip, withBattleRecords } from './battle-records.js';
@@ -56,7 +56,7 @@ export const createOperationGame = ({ seed = OPERATION_SEEDS[0], movementScale =
 };
 
 /** Used for local AI decisions; stale coordinates never follow hidden hulls. */
-export const operationVisible = (game, observer, target) => Boolean(observer && target && distance(observer, target) <= sensorRange(game, observer, 'mapper') && !nebulaHides(game, observer, target));
+export const operationVisible = (game, observer, target) => Boolean(observer && target && distance(observer, target) <= effectiveDetectionRange(game, observer, 'mapper', target) && !nebulaHides(game, observer, target));
 export const observeOperationActor = (game, actorId) => {
   if (!isOperation(game)) return game;
   const actor = getShip(game, actorId);

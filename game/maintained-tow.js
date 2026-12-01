@@ -1,8 +1,8 @@
-import { GRID_SIZE, RANGES } from './constants.js';
+import { GRID_SIZE } from './constants.js';
 import { emitBattleRecord } from './battle-records.js';
-import { distance, getShip, isActive, isDrone, isImmovable, isTractorHeld, maintainedTowLinks, maintainedTowPair, movementCapacity, nebulaHides, powerEffect, sensorRange, systemUnits } from './state.js';
+import { distance, getShip, isActive, isDrone, isImmovable, isTractorHeld, maintainedTowLinks, maintainedTowPair, movementCapacity, nebulaHides, powerEffect, sensorRange, systemUnits, weaponRange } from './state.js';
 
-export const maintainedTowStartReason = (game, actor, target) => {
+export const maintainedTowStartReason = (game, actor, target, { slingshot = false } = {}) => {
   if (!game.reimagined) return 'Maintained towing is only available in Reimagined.';
   if (maintainedTowLinks(game).some((link) => link.tugId === actor?.id)) return 'Release the current maintained tow first.';
   if (maintainedTowLinks(game).some((link) => [link.tugId, link.targetId].some((id) => id === actor?.id || id === target?.id))) return 'A linked ship is already committed to another maintained tow.';
@@ -11,24 +11,41 @@ export const maintainedTowStartReason = (game, actor, target) => {
   if (isTractorHeld(game, actor) || (isTractorHeld(game, target) && target.tractorBy !== actor.id)) return 'Another tractor lock prevents establishing this tow.';
   if (systemUnits(actor, 'tractor') <= 0 || powerEffect(game, actor, 'tractor') <= 0) return 'Working, powered tractor hardware is required.';
   if (systemUnits(actor, 'engines') <= 0 || powerEffect(game, actor, 'engines') <= 0) return 'Working, powered engines are required to establish a tow.';
-  if (distance(actor, target) > RANGES.tractor) return 'The friendly ship is outside tractor range.';
+  if (slingshot && (systemUnits(target, 'engines') <= 0 || powerEffect(game, target, 'engines') <= 0)) return 'Tractor slingshot requires working, powered engines on the towed friendly ship.';
+  if (distance(actor, target) > weaponRange(game, actor, 'tractor')) return 'The friendly ship is outside tractor range.';
   if (distance(actor, target) < 5) return 'Move at least 5 units clear of the friendly hull before establishing a tow.';
   return null;
 };
 
-export const establishMaintainedTow = (game, actor, target, { delegated = false } = {}) => {
-  const error = maintainedTowStartReason(game, actor, target);
+export const establishMaintainedTow = (game, actor, target, { delegated = false, slingshot = false } = {}) => {
+  const error = maintainedTowStartReason(game, actor, target, { slingshot });
   if (error) return { game, error };
-  if (delegated && (game.realtime || game.operation?.id !== 'rescue-at-the-belt' || actor.id === game.playerShipId
-    || game.orders?.[actor.id]?.type !== 'rescue' || game.orders[actor.id].targetId !== target.id)) return { game, error: 'A delivered prototype Rescue order must own this tow.' };
-  const link = { tugId: actor.id, targetId: target.id, offsetX: target.x - actor.x, offsetY: target.y - actor.y };
+  const inOp = game.operation?.id === 'rescue-at-the-belt';
+  if (delegated) {
+    if (game.realtime || actor.id === game.playerShipId
+      || game.orders?.[actor.id]?.type !== 'rescue' || game.orders[actor.id].targetId !== target.id) {
+      return { game, error: inOp ? 'A delivered prototype Rescue order must own this tow.' : 'A delivered Rescue order must own this tow.' };
+    }
+  }
+  const link = {
+    tugId: actor.id,
+    targetId: target.id,
+    offsetX: target.x - actor.x,
+    offsetY: target.y - actor.y,
+    ...(slingshot ? { slingshot: true } : {}),
+  };
   const next = { ...game,
-    ...(delegated ? { operation: { ...game.operation, tows: { ...game.operation.tows, [actor.id]: link } } }
+    ...(delegated
+      ? (inOp
+        ? { operation: { ...game.operation, tows: { ...game.operation.tows, [actor.id]: link } } }
+        : { fleetTows: { ...(game.fleetTows ?? {}), [actor.id]: link } })
       : { maintainedTow: link, towNotice: null, ...(game.realtime ? { autoConn: false } : {}) }),
     ships: game.ships.map((s) => s.id === target.id ? { ...s, tractorBy: actor.id, tow: null, dest: null }
       : s.id === actor.id && game.realtime ? { ...s, dest: null } : s) };
   return { game: emitBattleRecord(next, { kind: 'maintained-tow-started', actor, target,
-    payload: { cause: 'Maintained tow established. Move normally to carry the passenger; Release tow detaches it.' } }) };
+    payload: { cause: slingshot
+      ? 'Tractor slingshot tow established. Move normally to sling both ships together; Release tow detaches it.'
+      : 'Maintained tow established. Move normally to carry the passenger; Release tow detaches it.' } }) };
 };
 
 const segmentDistance = (point, from, to) => {
@@ -62,14 +79,26 @@ export const maintainedTowMove = (game, dx, dy, { course = false, tugId = game.p
 };
 
 export const endMaintainedTow = (game, message, tugId = game.maintainedTow?.tugId) => {
-  const delegated = game.operation?.tows?.[tugId];
+  const opDelegated = game.operation?.tows?.[tugId];
+  const fleetDelegated = !opDelegated && game.fleetTows?.[tugId];
+  const delegated = opDelegated || fleetDelegated || null;
   const link = delegated || (game.maintainedTow?.tugId === tugId ? game.maintainedTow : null);
   if (!game.reimagined || !link) return game;
   const tug = getShip(game, link.tugId) ?? game.operation?.extracted?.find((ship) => ship.id === link.tugId);
   const { maintainedTow, ...rest } = game;
-  const tows = { ...game.operation?.tows };
-  delete tows[tugId];
-  const base = delegated ? { ...game, operation: { ...game.operation, tows } } : rest;
+  let base;
+  if (opDelegated) {
+    const tows = { ...game.operation?.tows };
+    delete tows[tugId];
+    base = { ...game, operation: { ...game.operation, tows } };
+  } else if (fleetDelegated) {
+    const fleetTows = { ...game.fleetTows };
+    delete fleetTows[tugId];
+    const { fleetTows: _drop, ...withoutFleetTows } = game;
+    base = Object.keys(fleetTows).length ? { ...withoutFleetTows, fleetTows } : withoutFleetTows;
+  } else {
+    base = rest;
+  }
   const next = { ...base, ...(delegated ? {} : { towNotice: message }), ships: game.ships.map((ship) => ship.id === link.targetId && ship.tractorBy === link.tugId
     ? { ...ship, tractorBy: null, tow: null, dest: null,
       ...(ship.encounter?.type === 'distress' ? { encounter: { ...ship.encounter, turn: game.turn } } : {}) }
@@ -81,11 +110,11 @@ export const reconcileMaintainedTow = (game) => {
   for (const link of maintainedTowLinks(game)) {
     if (maintainedTowPair(game, link.tugId)) continue;
     const tug = getShip(game, link.tugId), target = getShip(game, link.targetId);
-    const delegated = game.operation?.tows?.[link.tugId];
+    const delegated = game.operation?.tows?.[link.tugId] || game.fleetTows?.[link.tugId];
     const delivered = game.operation?.extracted?.some((ship) => ship.id === link.targetId);
     const tugEvacuated = game.operation?.extracted?.find((ship) => ship.id === link.tugId);
     const reason = delivered ? tugEvacuated ? 'Maintained tow complete: both ships evacuated together.' : 'Maintained tow complete: the passenger has evacuated.'
-      : delegated && game.operation.result ? 'Rescue tow released: the operation has ended.'
+      : game.operation?.tows?.[link.tugId] && game.operation.result ? 'Rescue tow released: the operation has ended.'
       : tugEvacuated ? `Maintained tow released: ${tugEvacuated.name} evacuated through the beacon.`
       : !isActive(tug) || !isActive(target) ? 'Maintained tow ended: a linked ship is no longer active.'
         : delegated && (tug.id === game.playerShipId || game.orders?.[tug.id]?.type !== 'rescue') ? 'Rescue tow released after cancellation or command transfer.'

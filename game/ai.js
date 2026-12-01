@@ -1,5 +1,6 @@
-import { AI_PURSUIT, DRONE, ENCOUNTERS, FLEET_ORDER_TUNING, FORMATION, GRID_SIZE, MANEUVER, PERSONALITIES, RANGES, REIMAGINED_SUICIDE_MIN_ENEMIES, SPREAD, STRATEGY } from './constants.js';
+import { AI_PURSUIT, DOCKING, DRONE, ENCOUNTERS, FLEET_ORDER_TUNING, FORMATION, GRID_SIZE, MANEUVER, PERSONALITIES, PRIZE, RANGES, REIMAGINED_SUICIDE_MIN_ENEMIES, SPREAD, STRATEGY, TERRAIN } from './constants.js';
 import { canLaunchDrones, flushShields, tractorLock } from './actions.js';
+import { maintainedTowStartReason } from './maintained-tow.js';
 import { createRng } from './rng.js';
 import { isOperation, operationVisible } from './operations.js';
 import { recoverDecision, recoveredPrizeDecision, rescueDecision } from './operation-orders.js';
@@ -7,20 +8,26 @@ import { noteFieldDecision } from './field-diagnostics.js';
 import {
   blastRadius,
   distance,
+  dockedAt,
+  droneModeOf,
   movementCapacity,
   getShip,
+  insideFeature,
   ionStormZone,
   isDrone,
   isImmovable,
   isNeutral,
   isTractorHeld,
   maintainedTowPair,
+  nebulaHides,
   orderFor,
   powerEffect,
   sensorRange,
   shieldCapacity,
+  stanceOf,
   strategyFor,
   systemUnits,
+  weaponRange,
 } from './state.js';
 
 const isActive = (ship) => ship?.status === 'active';
@@ -72,21 +79,44 @@ const spreadWorthIt = (game, actor, target) => {
  * the AI looses only into a clean cluster (see `spreadWorthIt`), so it never
  * splashes its own wing the way a player can choose to.
  */
+const HIGH_VALUE_CLASSES = new Set(['Battle cruiser', 'Carrier', 'Artillery']);
+
 const engage = (game, actor, target, range, noTractor = false) => {
+  if (game.reimagined && stanceOf(game, actor) === 'silent') return null;
   const jammed = ionStormZone(game, actor) === 'core';
-  if (!jammed && systemUnits(actor, 'photons') > 0 && range <= RANGES.photons) return { type: 'photons', targetId: target.id };
+  const nebulaHidden = game.reimagined && nebulaHides(game, actor, target);
+  const weaponsUnpowered = game.reimagined && powerEffect(game, actor, 'weapons') <= 0;
+  const weaponsBlocked = jammed || nebulaHidden || weaponsUnpowered;
+  const phaserRange = weaponRange(game, actor, 'phasers');
+  const tractorRange = weaponRange(game, actor, 'tractor');
+  // Tactical Ion/EMP (Stream 4): Artillery and Interceptors deliberately suppress
+  // low-shield (<25%) high-value targets that still have live drive/weapons to
+  // strip hardware and force boarding/disabled-surrender opportunities.
+  if (game.reimagined && !weaponsBlocked && systemUnits(actor, 'ion') > 0 && range <= RANGES.ion
+    && HIGH_VALUE_CLASSES.has(target.className)
+    && shieldCapacity(target) > 0 && target.shields < shieldCapacity(target) * 0.25
+    && (systemUnits(target, 'engines') > 0 || systemUnits(target, 'phasers') > 0 || systemUnits(target, 'photons') > 0)) {
+    return { type: 'ion', targetId: target.id };
+  }
+  if (!weaponsBlocked && systemUnits(actor, 'photons') > 0 && range <= RANGES.photons) return { type: 'photons', targetId: target.id };
   // Spread torpedoes (round 22c): a short-range area salvo, loosed only into a
   // clean cluster (see spreadWorthIt) so the AI never splashes its own wing.
-  if (!jammed && systemUnits(actor, 'spread') > 0 && range <= RANGES.spread && spreadWorthIt(game, actor, target)) {
+  if (!weaponsBlocked && systemUnits(actor, 'spread') > 0 && range <= RANGES.spread && spreadWorthIt(game, actor, target)) {
     return { type: 'spread', targetId: target.id };
   }
-  if (!jammed && systemUnits(actor, 'phasers') > 0 && range <= RANGES.phasers) return { type: 'phasers', targetId: target.id };
-  if (!jammed && systemUnits(actor, 'ion') > 0 && range <= RANGES.ion) return { type: 'ion', targetId: target.id };
-  if (!noTractor && systemUnits(actor, 'tractor') > 0 && range <= RANGES.tractor && !isImmovable(target)) return { type: 'tractor', targetId: target.id };
+  if (!weaponsBlocked && systemUnits(actor, 'phasers') > 0 && range <= phaserRange) return { type: 'phasers', targetId: target.id };
+  if (!weaponsBlocked && systemUnits(actor, 'ion') > 0 && range <= RANGES.ion) return { type: 'ion', targetId: target.id };
+  // When a target is concealed in a nebula, mobile armed ships flush into the
+  // nebula rather than firing blind; immobile or disarmed hulls may still try
+  // their tractor beam if in range.
+  const canFlush = canNavigate(game, actor) && (systemUnits(actor, 'phasers') > 0 || systemUnits(actor, 'photons') > 0 || systemUnits(actor, 'ion') > 0);
+  if (!noTractor && (!nebulaHidden || !canFlush) && systemUnits(actor, 'tractor') > 0 && powerEffect(game, actor, 'tractor') > 0 && range <= tractorRange && !isImmovable(target)) {
+    return { type: 'tractor', targetId: target.id };
+  }
   return null;
 };
 
-const canNavigate = (game, actor) => systemUnits(actor, 'engines') > 0 && !isTractorHeld(game, actor);
+const canNavigate = (game, actor) => movementCapacity(game, actor) > 0 && !isTractorHeld(game, actor);
 
 /**
  * A clean run at a point, stopping `stopAt` units short. Ordered ships navigate
@@ -101,6 +131,18 @@ const stepToward = (actor, point, stopAt, game) => {
   const magnitude = Math.min(capacity, Math.max(0, span - stopAt));
   if (span <= 0 || magnitude < 1) return { type: 'move', dx: 0, dy: 0 };
   return { type: 'move', dx: Math.round((dx / span) * magnitude), dy: Math.round((dy / span) * magnitude) };
+};
+
+/**
+ * Closes on a target, dropping standoff down to flush into a nebula whenever
+ * local nebula concealment hides `target` from `actor` (Stream 4). Prevents
+ * standoff doctrines from freezing outside a nebula in stalemate draws.
+ */
+const closeOnTarget = (game, actor, target, stopAt) => {
+  const effectiveStop = game.reimagined && nebulaHides(game, actor, target)
+    ? Math.min(stopAt, 2)
+    : stopAt;
+  return stepToward(actor, target, effectiveStop, game);
 };
 
 /**
@@ -156,7 +198,7 @@ const shootOrChase = (game, actor, target, stopAt) => {
   const shot = engage(game, actor, target, distance(actor, target));
   if (shot) return shot;
   if (!canNavigate(game, actor)) return { type: 'pass' };
-  return stepToward(actor, target, stopAt, game);
+  return closeOnTarget(game, actor, target, stopAt);
 };
 
 /**
@@ -179,13 +221,107 @@ const orderedAction = (game, actor, order) => {
 
   if (order.type === 'withdraw') {
     if (isOperation(game)) return canNavigate(game, actor) ? stepToward(actor, game.operation.exit, 5, game) : { type: 'pass' };
-    // A retreating ship still shoots back at whatever is already in range.
+    // Stream 4: withdraw actually withdraws! Move FIRST toward Xanadu/fleet
+    // (auto-evasive via stanceOf), firing only when already docked, at home,
+    // tractor-held, or engines-dead so crippled allies & fresh prizes survive.
+    const home = withdrawTo(game, actor);
+    const atDock = Boolean(dockedAt(game, actor));
+    const atHome = !home || distance(actor, home) <= 4;
+    if (!atDock && !atHome && canNavigate(game, actor)) {
+      const move = stepToward(actor, home, 0, game);
+      if (move.dx !== 0 || move.dy !== 0) return move;
+    }
     const threat = nearestTo(actor, enemies);
     const parting = threat ? engage(game, actor, threat.ship, threat.range) : null;
-    if (parting) return parting;
+    return parting || { type: 'pass' };
+  }
+
+  if (order.type === 'relay') {
+    const relayId = order.relayId ?? order.targetId;
+    const relay = (game.terrain ?? []).find((feature) => feature.type === 'relay' && feature.id === relayId);
+    if (!relay) return null;
+    const inside = distance(actor, relay) <= relay.radius;
+    const contester = nearestTo(actor, enemies.filter((enemy) => distance(enemy, relay) <= relay.radius + RANGES.phasers));
+    if (inside) {
+      const target = contester ?? nearestTo(actor, enemies);
+      return (target && engage(game, actor, target.ship, target.range)) || { type: 'pass' };
+    }
+    const occupant = nearestTo(actor, enemies.filter((enemy) => distance(enemy, relay) <= relay.radius));
+    if (occupant) {
+      const shot = engage(game, actor, occupant.ship, occupant.range);
+      if (shot) return shot;
+    }
+    if (canNavigate(game, actor)) {
+      return stepToward(actor, relay, Math.min(2, relay.radius * 0.4), game);
+    }
+    const threat = nearestTo(actor, enemies);
+    return (threat && engage(game, actor, threat.ship, threat.range)) || { type: 'pass' };
+  }
+
+  if (order.type === 'rally') {
+    if (!Number.isFinite(order.x) || !Number.isFinite(order.y)) return null;
+    const waypoint = { x: order.x, y: order.y };
+    if (distance(actor, waypoint) > FLEET_ORDER_TUNING.screenTolerance && canNavigate(game, actor)) {
+      const move = stepToward(actor, waypoint, 0, game);
+      if (move.dx !== 0 || move.dy !== 0) return move;
+    }
+    const threat = nearestTo(actor, enemies);
+    return (threat && engage(game, actor, threat.ship, threat.range)) || { type: 'pass' };
+  }
+
+  if (order.type === 'rescue') {
+    const ward = getShip(game, order.targetId);
+    if (!ward || !isActive(ward) || ward.faction !== actor.faction) return null;
     const home = withdrawTo(game, actor);
-    if (!home || !canNavigate(game, actor)) return { type: 'pass' };
-    return stepToward(actor, home, 0, game);
+    const pair = maintainedTowPair(game, actor.id);
+    if (pair?.target.id === ward.id) {
+      if (home && distance(ward, home) <= DOCKING.range) return { type: 'tow-release' };
+      if (!home || !canNavigate(game, actor)) return { type: 'pass' };
+      const goal = { x: home.x - pair.link.offsetX, y: home.y - pair.link.offsetY };
+      return stepToward(actor, goal, 0, game);
+    }
+    if (dockedAt(game, ward) || (home && distance(ward, home) <= DOCKING.range && systemUnits(ward, 'engines') > 0)) {
+      return null;
+    }
+    const tRange = weaponRange(game, actor, 'tractor');
+    if (!game.realtime && distance(actor, ward) >= 5 && distance(actor, ward) <= tRange
+      && !maintainedTowStartReason(game, actor, ward)) {
+      return { type: 'tow-start', targetId: ward.id };
+    }
+    if (game.realtime && home && distance(actor, ward) <= tRange
+      && systemUnits(actor, 'tractor') > 0 && powerEffect(game, actor, 'tractor') > 0) {
+      return { type: 'tractor', targetId: ward.id, towardX: home.x, towardY: home.y };
+    }
+    if (!canNavigate(game, actor)) return { type: 'pass' };
+    return stepToward(actor, ward, 10, game);
+  }
+
+  if (order.type === 'recover') {
+    const target = getShip(game, order.targetId);
+    if (!target || target.status === 'destroyed') return null;
+    if (target.status === 'vacant') {
+      if (systemUnits(actor, 'transporter') <= 0 || actor.crew <= 1) return null;
+      if (distance(actor, target) <= sensorRange(game, actor, 'transporter')) return { type: 'board', targetId: target.id };
+      if (!canNavigate(game, actor)) return null;
+      return stepToward(actor, target, 0, game);
+    }
+    if (target.status === 'active' && target.faction === actor.faction) {
+      if (dockedAt(game, target)) return null;
+      const stationLimit = FLEET_ORDER_TUNING.screenDistance + 10;
+      if (distance(actor, target) > stationLimit && canNavigate(game, actor)) {
+        return stepToward(actor, target, FLEET_ORDER_TUNING.escortDistance, game);
+      }
+      const menace = nearestTo(target, enemies);
+      if (menace && menace.range <= weaponRange(game, actor, 'tractor')) {
+        return shootOrChase(game, actor, menace.ship, FLEET_ORDER_TUNING.escortDistance);
+      }
+      if (distance(actor, target) > FLEET_ORDER_TUNING.escortDistance && canNavigate(game, actor)) {
+        return stepToward(actor, target, FLEET_ORDER_TUNING.escortDistance, game);
+      }
+      const nearby = nearestTo(actor, enemies);
+      return (nearby && engage(game, actor, nearby.ship, nearby.range)) || { type: 'pass' };
+    }
+    return null;
   }
 
   if (order.type === 'board') {
@@ -211,18 +347,33 @@ const orderedAction = (game, actor, order) => {
   const ward = getShip(game, order.targetId);
   if (!ward || !isActive(ward)) return null;
   const threat = nearestTo(ward, enemies);
+  const stationLimit = FLEET_ORDER_TUNING.screenDistance + 10;
 
   if (order.type === 'screen') {
-    if (!threat) return { type: 'pass' };
+    if (!threat) {
+      if (distance(actor, ward) > stationLimit && canNavigate(game, actor)) {
+        return stepToward(actor, ward, FLEET_ORDER_TUNING.screenDistance, game);
+      }
+      return { type: 'pass' };
+    }
+    const post = screenPost(ward, threat.ship);
+    // Stream 4 station discipline: move onto station FIRST when beyond
+    // `screenDistance + 10` of the ward instead of stopping far off to trade fire.
+    if (distance(actor, ward) > stationLimit && canNavigate(game, actor)) {
+      return stepToward(actor, post, 0, game);
+    }
     const shot = engage(game, actor, threat.ship, distance(actor, threat.ship));
     if (shot) return shot;
-    const post = screenPost(ward, threat.ship);
     if (!canNavigate(game, actor) || distance(actor, post) <= FLEET_ORDER_TUNING.screenTolerance) return { type: 'pass' };
     return stepToward(actor, post, 0, game);
   }
 
-  // Escort: fight whatever is menacing the ward, otherwise ride along beside it.
-  if (threat && distance(ward, threat.ship) <= RANGES.tractor) {
+  // Escort: move onto station first when far from the ward, then fight threats
+  // menacing the ward or ride along beside it.
+  if (distance(actor, ward) > stationLimit && canNavigate(game, actor)) {
+    return stepToward(actor, ward, FLEET_ORDER_TUNING.escortDistance, game);
+  }
+  if (threat && distance(ward, threat.ship) <= weaponRange(game, actor, 'tractor')) {
     return shootOrChase(game, actor, threat.ship, FLEET_ORDER_TUNING.escortDistance);
   }
   const nearby = nearestTo(actor, enemies);
@@ -406,21 +557,19 @@ const doctrineTarget = (game, actor, doctrine, enemies) => {
   // shape comes from formation spacing and the support-class edge instead.
   const priority = concentrationPriority(game, actor, doctrine, enemies);
   if (priority.length === 0) return null;
-  // The execution doctrine finishes the dying — but only among hulls this
+  // The execution doctrine finishes the dying — but only among visible hulls this
   // gunner can actually hit, or a battery spends the war chasing one crippled
   // scout across the map.
+  const phaserRange = weaponRange(game, actor, 'phasers');
   if (doctrine.focusWeakest) {
-    const within = enemies.filter((ship) => distance(actor, ship) <= RANGES.phasers);
+    const within = enemies.filter((ship) => distance(actor, ship) <= phaserRange && !nebulaHides(game, actor, ship));
     const pool = within.length > 0 ? within : enemies;
     return [...pool].sort((a, b) => (a.shields + a.crew) - (b.shields + b.crew)
       || distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id))[0];
   }
-  // Fight what you can hit from the priority list; close on the front when
-  // nothing is in reach. Measured: always closing on the front re-converged
-  // the wing (nearest-ally gap 23.9, largest engagement 0.62) against fighting
-  // the in-range priority enemy (33.5 / 0.52) — the in-range pool is what lets
-  // a formation stand and fight where it stands.
-  return priority.find((ship) => distance(actor, ship) <= RANGES.phasers) ?? priority[0];
+  // Fight what you can hit and see from the priority list; close on the front
+  // when nothing visible is in reach.
+  return priority.find((ship) => distance(actor, ship) <= phaserRange && !nebulaHides(game, actor, ship)) ?? priority[0];
 };
 
 /**
@@ -441,6 +590,100 @@ const concentrationPriority = (game, actor, doctrine, enemies) => {
     .map((ship) => ({ ship, rank: rank(ship), focus: distance(flagship, ship) }))
     .sort((a, b) => a.rank - b.rank || a.focus - b.focus || a.ship.id.localeCompare(b.ship.id))
     .map((entry) => entry.ship);
+};
+
+/**
+ * Cabal Direct Tow Mastery (Stream 4): evaluates real directed-tow opportunities
+ * on the doctrine target (and nearby non-drone enemies for terrain hazards):
+ *   1. Ship-to-ship collision slam on the doctrine `target` — either a classic
+ *      straight-line reel onto an intervening enemy, or a directed slam when
+ *      `target` is battered (`shields <= 25%` or dead engines) and another
+ *      enemy warship sits close enough (`<= 8u`) to finish both. Never uses
+ *      drones as slam projectiles and never slams onto a friendly Cabal ship.
+ *   2. Asteroid dump — dragging a shielded enemy warship into an asteroid belt
+ *      (onto open space) to trigger a rock strike.
+ *   3. Ion-storm jam — dragging an armed enemy warship into an ion-storm core
+ *      (onto open space) to take its weapons offline.
+ */
+const cabalDirectTow = (game, actor, target, enemies) => {
+  if (systemUnits(actor, 'tractor') <= 0) return null;
+  const tractorEff = powerEffect(game, actor, 'tractor');
+  if (tractorEff <= 0) return null;
+  const tRange = weaponRange(game, actor, 'tractor');
+  const grid = game.gridSize ?? GRID_SIZE;
+  const hitsFriendly = (point) => game.ships.some((ship) => ship.faction === actor.faction && isActive(ship) && distance(point, ship) < 1);
+  const hitsOtherFriendly = (point) => game.ships.some((ship) => ship.id !== actor.id && ship.faction === actor.faction && isActive(ship) && distance(point, ship) < 1);
+  const hitsAnyShip = (point, ignoreId) => game.ships.some((ship) => ship.id !== ignoreId && isActive(ship) && distance(point, ship) < 1);
+
+  const canTowTarget = target && !isImmovable(target) && !isTractorHeld(game, target) && !isDrone(target)
+    && distance(actor, target) <= tRange && !nebulaHides(game, actor, target);
+
+  if (canTowTarget) {
+    // 1a. Classic straight-line reel on the doctrine target if another enemy sits on the line.
+    const straight = tractorLock(actor, target, grid, null, tractorEff).position;
+    if (!hitsOtherFriendly(straight) && enemies.some((other) => other.id !== target.id && !isDrone(other) && distance(straight, other) < 1)) {
+      const action = { type: 'tractor', targetId: target.id };
+      noteFieldDecision(game, actor.id, action, { reason: 'doctrine-tow-ram' });
+      return action;
+    }
+    // 1b. Directed ship-to-ship slam when the doctrine target's shields/drive
+    // are failing (<= 15% shields or engines dead) and another hostile warship
+    // stacks inside formation spacing (<= 5u).
+    const cap = shieldCapacity(target);
+    const battered = (cap > 0 && target.shields <= cap * 0.15) || systemUnits(target, 'engines') === 0;
+    if (battered) {
+      const victims = enemies
+        .filter((other) => other.id !== target.id && !isDrone(other) && distance(target, other) <= 5)
+        .sort((a, b) => distance(target, a) - distance(target, b) || a.id.localeCompare(b.id));
+      for (const other of victims) {
+        const { position } = tractorLock(actor, target, grid, other, tractorEff);
+        if (distance(position, other) < 1 && !hitsFriendly(position)) {
+          const action = { type: 'tractor', targetId: target.id, towardX: other.x, towardY: other.y };
+          noteFieldDecision(game, actor.id, action, { reason: 'doctrine-tow-ram' });
+          return action;
+        }
+      }
+    }
+  }
+
+  const terrain = game.terrain ?? [];
+  const hazardTargets = enemies
+    .filter((enemy) => !isImmovable(enemy) && !isTractorHeld(game, enemy) && !isDrone(enemy)
+      && distance(actor, enemy) <= tRange && !nebulaHides(game, actor, enemy))
+    .sort((a, b) => (a.id === target?.id ? -1 : b.id === target?.id ? 1 : distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id)));
+
+  // 2. Dump a shielded enemy warship into an asteroid field (rock strike).
+  const belts = terrain.filter((feature) => feature.type === 'asteroids');
+  if (belts.length > 0) {
+    for (const victim of hazardTargets) {
+      if (victim.shields <= 0 || insideFeature(game, victim, 'asteroids')) continue;
+      for (const belt of belts) {
+        const { position } = tractorLock(actor, victim, grid, belt, tractorEff);
+        if (distance(position, belt) <= belt.radius && !hitsAnyShip(position, victim.id)) {
+          const action = { type: 'tractor', targetId: victim.id, towardX: belt.x, towardY: belt.y };
+          noteFieldDecision(game, actor.id, action, { reason: 'doctrine-tow-asteroids' });
+          return action;
+        }
+      }
+    }
+  }
+  // 3. Drag an armed enemy warship into an ion-storm core (weapon jam).
+  const storms = terrain.filter((feature) => feature.type === 'ion-storm');
+  if (storms.length > 0) {
+    for (const victim of hazardTargets) {
+      if (ionStormZone(game, victim) === 'core') continue;
+      if (systemUnits(victim, 'phasers') <= 0 && systemUnits(victim, 'photons') <= 0) continue;
+      for (const storm of storms) {
+        const { position } = tractorLock(actor, victim, grid, storm, tractorEff);
+        if (distance(position, storm) <= storm.radius * TERRAIN.ionStormCore && !hitsAnyShip(position, victim.id)) {
+          const action = { type: 'tractor', targetId: victim.id, towardX: storm.x, towardY: storm.y };
+          noteFieldDecision(game, actor.id, action, { reason: 'doctrine-tow-storm' });
+          return action;
+        }
+      }
+    }
+  }
+  return null;
 };
 
 /**
@@ -484,68 +727,63 @@ const doctrineAction = (game, actor) => {
   const range = distance(actor, target);
 
   if (!hunting && doctrine.retreatBelow > 0 && ratio <= doctrine.retreatBelow) return fallBack(game, actor, target);
-  if (doctrine.minRange > 0 && range < doctrine.minRange && canNavigate(game, actor)) return stepAway(actor, target, game);
+  const hiddenByNebula = game.reimagined && nebulaHides(game, actor, target);
+  if (doctrine.minRange > 0 && range < doctrine.minRange && !hiddenByNebula && canNavigate(game, actor)) {
+    return stepAway(actor, target, game);
+  }
   // Engagement-shape slice 2: support hulls keep their edge — they close only
   // to their class stop range, holding the phaser edge instead of drifting
   // into the swarm's point-blank. (A measured danger-floor step-away made
   // support hulls uncatchable: Bloc snowballed to 45.6% winners.)
   const edge = FORMATION.classEdge[actor.className];
-  // Cabal would rather wreck your hull on somebody else's than shoot it — but only
-  // when the tow lands you on another enemy, so both hulls in that collision belong
-  // to someone else. Towing you onto a Cabal ship is a coin flip it will not take.
-  if (doctrine.tractorFirst && systemUnits(actor, 'tractor') > 0 && range <= RANGES.tractor
-    && !isTractorHeld(game, target) && !isImmovable(target)) {
-    const { position } = tractorLock(actor, target, game.gridSize ?? GRID_SIZE, null, powerEffect(game, actor, 'tractor'));
-    const wreck = game.ships.some((ship) => ship.id !== target.id && isActive(ship)
-      && ship.faction !== actor.faction && distance(position, ship) < 1);
-    if (wreck) {
-      const action = { type: 'tractor', targetId: target.id };
-      noteFieldDecision(game, actor.id, action, { reason: 'doctrine-tow-ram' });
-      return action;
-    }
+  // Cabal Direct Tow Mastery (Stream 4): tow victims into other hostile hulls,
+  // asteroid belts, or ion-storm cores when a clean play is in tractor reach.
+  if (doctrine.tractorFirst) {
+    const towPlay = cabalDirectTow(game, actor, target, enemies);
+    if (towPlay) return towPlay;
   }
 
   const shot = engage(game, actor, target, range, doctrine.noTractor);
   // Slice 2: a support hull closes only to its class stop range, holding the
   // phaser edge instead of drifting into the swarm's point-blank.
   const stop = Math.max(doctrine.standoff, edge ?? 0);
-  // Engagement-shape slice 3 measured and rejected an AI maneuver-and-volley
-  // composite in three variants (closing+orbit with a firing-stance refusal:
-  // Bloc 49.2%, collisions 3.44; symmetric orbit: Bloc 47.2%, 3.15; closing
-  // only: Bloc 44.8%, 2.68 — all against slice 2's 34.8% / 1.72, for at most
-  // +0.5 of knot drift): extra volleys during the approach accrue to the
-  // long-standoff doctrines, and orbiting churn raised collisions without
-  // moving the knot. Captains keep the shoot-XOR-move economy; the composite
-  // is the PLAYER's latitude (slice 3b), and the rate-limited facing below is
-  // what makes position matter.
   if (shot) return shot;
   if (!canNavigate(game, actor)) return { type: 'pass' };
+  // Stream 4: if the target is concealed inside a nebula, flush directly into
+  // the nebula (ignoring standoff/classEdge) so battles never stall in fog.
+  if (hiddenByNebula) return closeOnTarget(game, actor, target, 2);
   if (range > stop) return stepToward(actor, target, stop, game);
   return { type: 'pass' };
 };
 
 /**
- * Opportunistic prize-taking (round 17, Reimagined): with no shot available this
- * stardate — no enemy inside gun reach, or the guns jammed in an ion storm — a
- * captain with working transporters and crew to spare boards the nearest vacant
- * hull inside transporter reach, enemy wreck or struck-colors friendly alike.
- * Deterministic (nearest, ties by id) and it consumes no RNG, so no seeded stream
- * shifts. The vendetta captain is single-minded and never boards, and the
- * starbase is exempt — garrisoned and immense, only the player's own transporter
- * re-mans it.
+ * Opportunistic prize-taking (round 17 + Stream 4, Reimagined): with no shot
+ * available this stardate — OR for a Carrier with crew to spare (which carries
+ * 4 transporters and 240 crew specifically to seize prizes rather than poke with
+ * 2 phaser banks) — boards the nearest vacant hull inside transporter reach.
+ * Deterministic (nearest, ties by id) and consumes no RNG.
  */
 const prizeOpportunity = (game, actor) => {
   if (!game.reimagined || isVendetta(game, actor)) return null;
   if (systemUnits(actor, 'transporter') <= 0 || actor.crew <= 1) return null;
-  const jammed = ionStormZone(game, actor) === 'core';
-  const shotAvailable = !jammed && enemiesOf(game, actor).some((enemy) => (systemUnits(actor, 'phasers') > 0 && distance(actor, enemy) <= RANGES.phasers)
-    || (systemUnits(actor, 'photons') > 0 && distance(actor, enemy) <= RANGES.photons));
-  if (shotAvailable) return null;
   const reach = sensorRange(game, actor, 'transporter');
+  if (reach <= 0) return null;
   const hull = game.ships
     .filter((ship) => ship.status === 'vacant' && ship.className !== 'Starbase' && distance(actor, ship) <= reach)
     .sort((a, b) => distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id))[0];
-  return hull ? { type: 'board', targetId: hull.id } : null;
+  if (!hull) return null;
+  // Tactical Carrier AI (Stream 4): Carriers prioritize seizing a vacant hull in
+  // transporter reach over firing weak 2-bank phaser pokes.
+  if (actor.className === 'Carrier' && actor.crew > PRIZE.aiParty) {
+    return { type: 'board', targetId: hull.id };
+  }
+  const jammed = ionStormZone(game, actor) === 'core';
+  const phaserRange = weaponRange(game, actor, 'phasers');
+  const shotAvailable = !jammed && stanceOf(game, actor) !== 'silent' && enemiesOf(game, actor).some((enemy) => !nebulaHides(game, actor, enemy)
+    && ((systemUnits(actor, 'phasers') > 0 && distance(actor, enemy) <= phaserRange)
+      || (systemUnits(actor, 'photons') > 0 && distance(actor, enemy) <= RANGES.photons)));
+  if (shotAvailable) return null;
+  return { type: 'board', targetId: hull.id };
 };
 
 /**
@@ -592,6 +830,40 @@ const droneAction = (game, actor) => {
   const enemies = enemiesOf(game, actor);
   if (enemies.length === 0) return { type: 'pass' };
   const carrier = getShip(game, actor.droneOf);
+  const wingOrder = droneModeOf(game, actor);
+
+  // Stream 4: Drone Wing Commands (`'harass'` / `'scout'` / `'screen'`).
+  if (wingOrder.mode === 'harass') {
+    const named = wingOrder.targetId ? getShip(game, wingOrder.targetId) : null;
+    const quarry = named && isActive(named) && named.faction !== actor.faction && !isNeutral(named)
+      ? named
+      : nearestTo(carrier && isActive(carrier) ? carrier : actor, enemies)?.ship;
+    if (quarry) return shootOrChase(game, actor, quarry, DRONE.standoff);
+  }
+
+  if (wingOrder.mode === 'scout') {
+    const nebulae = (game.terrain ?? []).filter((feature) => feature.type === 'nebula')
+      .sort((a, b) => distance(actor, a) - distance(actor, b) || a.id.localeCompare(b.id));
+    const idx = Math.max(0, (actor.droneIndex ?? 1) - 1);
+    const scoutPoint = nebulae.length > 0
+      ? nebulae[idx % nebulae.length]
+      : {
+        x: enemies.reduce((sum, e) => sum + e.x, 0) / enemies.length,
+        y: enemies.reduce((sum, e) => sum + e.y, 0) / enemies.length,
+      };
+    const nearby = nearestTo(actor, enemies);
+    if (canNavigate(game, actor)) {
+      if (nearby && nearby.range < DRONE.scoutStandoff && !insideFeature(game, actor, 'nebula')) {
+        return stepAway(actor, nearby.ship, game);
+      }
+      if (distance(actor, scoutPoint) > FLEET_ORDER_TUNING.screenTolerance) {
+        return stepToward(actor, scoutPoint, Math.min(2, (scoutPoint.radius ?? 6) * 0.3), game);
+      }
+    }
+    const firing = nearby ? engage(game, actor, nearby.ship, nearby.range) : null;
+    return firing || { type: 'pass' };
+  }
+
   if (carrier && isActive(carrier) && carrier.faction === actor.faction) {
     const menace = nearestTo(carrier, enemies);
     if (menace && menace.range <= DRONE.escortRange) {
@@ -798,11 +1070,17 @@ export const avoidStackedArrival = (game, actor, dx, dy) => {
   // leaves no clean point, the overlap still stands: combat, not seamanship.
   const onEnemy = (point) => game.ships
     .some((other) => other.id !== actor.id && other.faction !== actor.faction && isActive(other) && distance(point, other) < 1);
-  if (!stacked(arrival) && !onEnemy(arrival)) return { dx, dy };
+  // Stream 4: soft preference against ending a burn inside `asteroids` or
+  // `ion-storm` cores when a clean adjacent landing exists. Operations keep
+  // their deterministic terrain routing untouched.
+  const avoidHazard = !isOperation(game);
+  const inHazard = (point) => avoidHazard && (insideFeature(game, point, 'asteroids') || ionStormZone(game, point) === 'core');
+  if (!stacked(arrival) && !onEnemy(arrival) && !inHazard(arrival)) return { dx, dy };
   const capacity = movementCapacity(game, actor);
   const touches = (point) => game.ships
     .some((other) => other.id !== actor.id && isActive(other) && distance(point, other) < 1);
-  const scan = (allowEnemyTouch) => {
+  const scan = (allowEnemyTouch, allowHazard = true) => {
+    const hazardOnly = !allowHazard && !stacked(arrival) && !onEnemy(arrival);
     for (let radius = 1; radius <= Math.max(3, Math.ceil(floor)); radius += 1) {
       for (let angle = 0; angle < 8; angle += 1) {
         const candidate = {
@@ -812,18 +1090,18 @@ export const avoidStackedArrival = (game, actor, dx, dy) => {
         const step = { dx: candidate.x - actor.x, dy: candidate.y - actor.y };
         if (candidate.x < 0 || candidate.y < 0 || candidate.x > grid || candidate.y > grid) continue;
         if (Math.hypot(step.dx, step.dy) > capacity) continue;
+        if (hazardOnly && ((step.dx === 0 && step.dy === 0) || step.dx * dx + step.dy * dy <= 0)) continue;
         if (stacked(candidate)) continue;
         if (!allowEnemyTouch && touches(candidate)) continue;
+        if (!allowHazard && inHazard(candidate)) continue;
         return step;
       }
     }
     return null;
   };
-  // Prefer a landing that stacks on nobody; only if the formation floor leaves
-  // no clean point does the nudge fall back to ally-free — a deliberate enemy
-  // overlap (pursuit, tow-ram, sit-and-ram) stays combat, but seamanship never
-  // causes a ram.
-  return scan(false) ?? scan(true) ?? { dx, dy };
+  // Prefer a clean non-hazard landing that stacks on nobody; fall back to
+  // hazard-tolerant clean landing when deconflicting ships, else keep original.
+  return scan(false, false) ?? (stacked(arrival) || onEnemy(arrival) ? (scan(false, true) ?? scan(true, true) ?? { dx, dy }) : { dx, dy });
 };
 
 export const chooseAiAction = (game, shipId) => {
