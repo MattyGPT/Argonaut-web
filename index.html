@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#08111f">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2308111f'/%3E%3Cpolygon points='16,4 27,26 16,21 5,26' fill='%2369e4ff'/%3E%3C/svg%3E">
     <title>Argonaut Web</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="ui/guide.css">
@@ -90,6 +91,7 @@
         </div>
         <div id="map" role="group" aria-label="Space map">
           <div id="map-field"></div>
+          <div id="map-coords" class="map-coords" aria-hidden="true" hidden></div>
           <div id="ship-menu" aria-label="Ship commands"></div>
           <div id="sensor-card" aria-hidden="true"></div>
           <div id="camera-controls" class="camera-controls" hidden>
@@ -253,7 +255,11 @@
     <dialog id="audio-dialog" aria-labelledby="audio-title">
       <form method="dialog" id="audio-form">
         <h2 id="audio-title">Audio</h2>
-        <p class="dialog-note">Volumes are stored on this device and never enter a save file. Tactical sound must also be ticked on the war you are flying — these controls set how loud each part of it is.</p>
+        <p class="dialog-note">Volumes and mute are stored on this device and never enter a save file. Toggle tactical sound for the current war below at any time.</p>
+        <label class="check">
+          <input id="audio-war-sound" type="checkbox">
+          Tactical sound for this war
+        </label>
         <label class="check">
           <input id="audio-muted" type="checkbox">
           Mute all audio
@@ -364,6 +370,7 @@
               <input id="precision" type="checkbox">
               Precision fire — called shots and phaser power
             </label>
+            <p class="dialog-note" id="campaign-options-note" hidden>Sector campaigns use standard engagement openings and standard targeting; Tactical sound carries into each campaign engagement.</p>
             <label>
               Ruleset
               <select id="ruleset" aria-describedby="ruleset-note">

@@ -196,12 +196,21 @@ export const composeChronicle = (chronicle, { game = null, coda = null } = {}) =
   // omniscient fleet return since round 21: filtering it would regress a shipped
   // surface, and leaving it unlabelled is what would make a filtered chronicle look
   // broken. So it is labelled.
+  const pluralizeCodaLine = (line) => (typeof line === 'string'
+    ? line
+      .replace(/\b1 credited kills\b/g, '1 credited kill')
+      .replace(/\b1 kills\b/g, '1 kill')
+      .replace(/\b1 volleys\b/g, '1 volley')
+      .replace(/\b1 hulls\b/g, '1 hull')
+      .replace(/\b1 stardates\b/g, '1 stardate')
+    : line);
+
   if (Array.isArray(coda?.lines) && coda.lines.length) {
     sections.push({
       id: 'coda',
       heading: typeof coda.title === 'string' && coda.title ? coda.title : 'Fleet return',
       frame: 'Reproduced as issued. This is a consolidated fleet return, not a sensor report, and is not filtered to the flagship.',
-      lines: coda.lines,
+      lines: coda.lines.map(pluralizeCodaLine),
     });
   }
 

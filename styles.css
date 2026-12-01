@@ -3,6 +3,9 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   background: #050a13;
   color: #d8efff;
+  --panel: rgba(11, 24, 40, .94);
+  --text: #d8efff;
+  --muted: #8cb2c9;
   --line: #28445c;
   --cyan: #69e4ff;
   --fed: #75e6a1;
@@ -206,10 +209,11 @@ h1 {
   position: absolute;
   left: calc(var(--x) * 1%);
   top: calc(var(--y) * 1%);
-  /* --dx/--dy: the stack-declutter fan (render.js), screen px, zero unless a
+  /* --fx/--fy: real-time per-frame delta in #map-field px (GPU-composited).
+     --dx/--dy: the stack-declutter fan (render.js), screen px, zero unless a
      hull shares its point with another. --invzoom: 1/zoom off the world layer
      (render.js), so glyphs hold a steady screen size while the field spreads. */
-  transform: translate(calc(-50% + var(--dx, 0px) * var(--invzoom, 1)), calc(-50% + var(--dy, 0px) * var(--invzoom, 1))) scale(var(--invzoom, 1));
+  transform: translate3d(calc(-50% + var(--fx, 0px) + var(--dx, 0px) * var(--invzoom, 1)), calc(-50% + var(--fy, 0px) + var(--dy, 0px) * var(--invzoom, 1)), 0) scale(var(--invzoom, 1));
   /* Readability pass (27c): the glyph and its glow were sized for the 100-unit
      classic field, where hulls sit tens of units apart. On the wide Reimagined
      field a melee stands 6–10 units apart and a 1.78rem disc with a 12px glow
@@ -229,7 +233,7 @@ h1 {
 }
 
 .ship:hover, .ship:focus-visible {
-  transform: translate(calc(-50% + var(--dx, 0px) * var(--invzoom, 1)), calc(-50% + var(--dy, 0px) * var(--invzoom, 1))) scale(calc(var(--invzoom, 1) * 1.22));
+  transform: translate3d(calc(-50% + var(--fx, 0px) + var(--dx, 0px) * var(--invzoom, 1)), calc(-50% + var(--fy, 0px) + var(--dy, 0px) * var(--invzoom, 1)), 0) scale(calc(var(--invzoom, 1) * 1.22));
   outline: 2px solid white;
   z-index: 2;
 }
@@ -257,7 +261,7 @@ body.realtime .ship {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  transform: translate(-50%, -50%);
+  transform: translate3d(calc(-50% + var(--fx, 0px)), calc(-50% + var(--fy, 0px)), 0);
   background: #ff9d5c;
   box-shadow: 0 0 6px #ff9d5c;
   pointer-events: none;
@@ -317,15 +321,13 @@ body.realtime .ship {
   width: calc(hypot(var(--dx, 0px), var(--dy, 0px)) / 1.22);
 }
 .ship.selected { outline: 2px solid #fff; outline-offset: 5px; }
-.ship.selected.threat, .ship.selected.threat.drone { box-shadow: 0 0 0 6px #fff; }
-body.classic .ship.selected.threat { outline: 2px solid #ff5d5d; outline-offset: 2px; box-shadow: 0 0 0 6px #38ff38; }
+.ship.selected.threat, .ship.selected.threat.drone { outline: 2px solid #ff5d5d; outline-offset: 2px; box-shadow: 0 0 0 4px #071019, 0 0 0 6px #fff; }
+body.classic .ship.selected.threat { outline: 2px solid #ff5d5d; outline-offset: 2px; box-shadow: 0 0 0 4px #000, 0 0 0 6px #38ff38; }
 .ship.command-ship { border-style: double; border-width: 3px; }
 .legend-swatch.state-vacant { border: 1px dashed currentColor; }
 .legend-swatch.state-surrendered { border: 1px dotted currentColor; }
 .legend-swatch.state-selected { outline: 2px solid #fff; outline-offset: 1px; }
 .journal-identities { color: #a9c7d8; }
-body.classic .faction-identity { color: #38ff38; }
-body.classic .faction-symbol { --faction-color: #38ff38 !important; }
 body.classic .ship-state { color: #38ff38; background: #000; }
 body.classic .ship > .faction-identity, body.classic .wreck > .faction-identity { background: #000; }
 body.classic .ship.selected { outline-color: #baffba; }
@@ -1370,7 +1372,7 @@ body.classic .legend-swatch.stance-evasive { background: #40e0ff; box-shadow: no
   }
   to {
     opacity: 0;
-  };
+  }
 }
 
 @keyframes fx-boom {
@@ -1381,7 +1383,7 @@ body.classic .legend-swatch.stance-evasive { background: #40e0ff; box-shadow: no
   to {
     r: 6;
     opacity: 0;
-  };
+  }
 }
 
 @keyframes fx-terminal-destruction {
@@ -1469,9 +1471,6 @@ body.focus-mode #game-root {
 
 @media (min-width: 1101px) and (min-height: 620px) {
   body.hide-report #game-root { grid-template-rows: minmax(0, 1fr); }
-}
-
-@media (min-width: 1101px) {
   body.hide-journal:not(.hide-console):not(.hide-report) #game-root {
     grid-template-columns: minmax(420px, 1fr) minmax(270px, 340px);
     grid-template-areas: "map console" "report console";
@@ -2190,7 +2189,7 @@ body.classic #replay-link { background: #000; }
   }
   .command-grid {
     grid-template-columns: repeat(3, 1fr);
-  };
+  }
 }
 
 @media(max-width:430px) {
@@ -2199,11 +2198,14 @@ body.classic #replay-link { background: #000; }
   }
   .command-grid {
     grid-template-columns: repeat(2, 1fr);
-  };
+  }
 }
 
 body.classic {
   background: #000;
+  --panel: #000;
+  --text: #38ff38;
+  --muted: #26b826;
   --line: #145014;
   --cyan: #38ff38;
   --fed: #38ff38;
@@ -2222,7 +2224,7 @@ body.classic .topbar, body.classic .panel {
 
 body.classic #map {
   background: #000;
-  background-image: linear-gradient(#0c3c0c22 1px, transparent 1px), linear-gradient(90deg, #0c3c0c22 1px, transparent 1px);
+  background-image: linear-gradient(#18701844 1px, transparent 1px), linear-gradient(90deg, #18701844 1px, transparent 1px);
   background-size: 10% 10%;
 }
 
@@ -2257,8 +2259,71 @@ body.classic::after {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 99;
+  z-index: 9;
   background: repeating-linear-gradient(0deg, rgba(0, 0, 0, .28) 0 1px, transparent 1px 3px);
+}
+
+body.classic.no-scanlines::after,
+body.classic:has(dialog[open])::after {
+  display: none;
+}
+
+/* Subtle 0..100 border coordinate ticks for Classic 100x100 maps. */
+.map-coords {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  font-size: .58rem;
+  color: rgba(140, 178, 201, .62);
+}
+
+body.classic .map-coords {
+  color: rgba(56, 255, 56, .6);
+}
+
+.coord-tick {
+  position: absolute;
+  line-height: 1;
+  user-select: none;
+}
+
+.coord-tick.x {
+  top: 2px;
+  left: var(--p);
+  transform: translateX(-50%);
+}
+
+.coord-tick.x[style*="--p:0%"] { left: 3px; transform: none; }
+.coord-tick.x[style*="--p:100%"] { right: 3px; left: auto; transform: none; }
+
+.coord-tick.y {
+  left: 3px;
+  top: var(--p);
+  transform: translateY(-50%);
+}
+
+.coord-tick.y[style*="--p:100%"] { bottom: 2px; top: auto; transform: none; }
+
+.spectator-actions {
+  padding: 0 .75rem .5rem;
+}
+
+.spectator-actions button {
+  width: 100%;
+  font-size: .74rem;
+}
+
+.legend-scanlines {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .7rem;
+  cursor: pointer;
+}
+
+body:not(.classic) .legend-scanlines {
+  display: none;
 }
 
 #map::before {
@@ -2830,16 +2895,22 @@ body.classic .guide-body b {
   cursor: pointer;
 }
 
-.sector-node circle, .sector-node rect {
+.sector-node .sector-hit {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+}
+
+.sector-node circle:not(.sector-hit), .sector-node rect {
   fill: #9fb6c6;
   stroke: #0b1a2b;
   stroke-width: 1.5;
 }
 
-.sector-node.Federation circle, .sector-node.Federation rect { fill: var(--fed); }
-.sector-node.Axis circle, .sector-node.Axis rect { fill: var(--axis); }
-.sector-node.Bloc circle, .sector-node.Bloc rect { fill: var(--bloc); }
-.sector-node.Cabal circle, .sector-node.Cabal rect { fill: var(--cabal); }
+.sector-node.Federation circle:not(.sector-hit), .sector-node.Federation rect { fill: var(--fed); }
+.sector-node.Axis circle:not(.sector-hit), .sector-node.Axis rect { fill: var(--axis); }
+.sector-node.Bloc circle:not(.sector-hit), .sector-node.Bloc rect { fill: var(--bloc); }
+.sector-node.Cabal circle:not(.sector-hit), .sector-node.Cabal rect { fill: var(--cabal); }
 
 .sector-node.type-empty circle.hollow {
   fill: transparent;
@@ -2857,19 +2928,19 @@ body.classic .guide-body b {
   stroke-dasharray: 4 3;
 }
 
-.sector-node.reachable:not(.current) circle,
+.sector-node.reachable:not(.current) circle:not(.sector-hit),
 .sector-node.reachable:not(.current) rect {
   stroke: rgba(234, 246, 255, .55);
   stroke-width: 2;
 }
 
-.sector-node.selected circle, .sector-node.selected rect {
+.sector-node.selected circle:not(.sector-hit), .sector-node.selected rect {
   stroke: var(--cyan);
   stroke-width: 2.5;
 }
 .sector-allegiance .faction-symbol { width: 12px; height: 12px; }
 .sector-node:focus-visible { outline: none; }
-.sector-node:focus-visible > circle, .sector-node:focus-visible > rect { stroke: #fff; stroke-width: 3; }
+.sector-node:focus-visible > circle:not(.sector-hit), .sector-node:focus-visible > rect { stroke: #fff; stroke-width: 3; }
 
 .sector-label {
   fill: #a9c7d8;
@@ -3021,7 +3092,7 @@ body.classic .operation-warning, body.classic .operation-result-reason, body.cla
 .ship.compact-contact.stance-evasive { box-shadow: inset 0 -3px #69e4ff; }
 .ship.compact-contact.selected { outline: 2px solid white; outline-offset: 3px; z-index: 3; }
 .ship.compact-contact:hover, .ship.compact-contact:focus-visible {
-  transform: translate(calc(-50% + var(--dx, 0px) * var(--invzoom, 1)), calc(-50% + var(--dy, 0px) * var(--invzoom, 1))) scale(var(--invzoom, 1));
+  transform: translate3d(calc(-50% + var(--fx, 0px) + var(--dx, 0px) * var(--invzoom, 1)), calc(-50% + var(--fy, 0px) + var(--dy, 0px) * var(--invzoom, 1)), 0) scale(var(--invzoom, 1));
   outline: 2px solid white; outline-offset: 3px; z-index: 4;
 }
 /* A compact contact deliberately does not enlarge on hover or keyboard focus: in

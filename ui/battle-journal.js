@@ -226,11 +226,15 @@ const deltaText = (delta) => {
   for (const [name, value] of Object.entries(delta.systems ?? {})) if (value) details.push(`${label(name)} ${value > 0 ? '+' : ''}${value}`);
   return details.length ? ` — ${details.join(', ')}` : '';
 };
+const round1 = (value) => {
+  const rounded = Math.round(Number(value) * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
 const requestText = (request) => {
   if (!request) return '';
   const parts = [];
-  if (Number.isFinite(request.x) && Number.isFinite(request.y)) parts.push(`to ${request.x}, ${request.y}`);
-  if (Number.isFinite(request.dx) || Number.isFinite(request.dy)) parts.push(`vector ${request.dx ?? 0}, ${request.dy ?? 0}`);
+  if (Number.isFinite(request.x) && Number.isFinite(request.y)) parts.push(`to ${round1(request.x)}, ${round1(request.y)}`);
+  if (Number.isFinite(request.dx) || Number.isFinite(request.dy)) parts.push(`vector ${round1(request.dx ?? 0)}, ${round1(request.dy ?? 0)}`);
   for (const key of ['stance', 'focus', 'arc', 'degrees', 'amount', 'power', 'sink', 'delta', 'kind']) if (request[key] !== undefined) parts.push(`${label(key)} ${request[key]}`);
   if (request.order?.type) parts.push(`order ${label(request.order.type)}`);
   if (request.allocation) parts.push(Object.entries(request.allocation).map(([key, value]) => `${key} ${value}`).join(', '));
@@ -332,7 +336,11 @@ export const journalView = (journal) => {
     }
     const defeats = [...outcomes.values()];
     const actionSummary = summary;
-    if (defeats.length) summary = `${defeats.map((outcome) => outcome.text).join(' ')} ${summary}`;
+    if (defeats.length) {
+      const defeatText = defeats.map((outcome) => outcome.text).join(' ');
+      const redundant = !action && !launch && defeats.some((outcome) => outcome.text === actionSummary || outcome.text === `Friendly loss: ${actionSummary}`);
+      summary = redundant ? defeatText : `${defeatText} ${summary}`;
+    }
     return {
       ...card, sequence: Math.max(...card.events.map((event) => event.sequence)), simTime: action?.simTime ?? launch?.simTime ?? first.simTime,
       isOwnCommand: first.group === 'your-ship' && Boolean(action ? action.own !== false : launch?.own),

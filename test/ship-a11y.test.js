@@ -85,7 +85,8 @@ test('every hull the map draws is a button with a composed accessible name; a wr
       wrecks += 1;
       assert.ok(node.startsWith('<span class="wreck '), 'a hulk is not actionable, so it is not a button');
       assert.match(node, /role="img"/, 'and it still gets an explicit role rather than a bare span');
-      assert.ok(node.includes(`aria-label="${ship.name}, ${factionText(ship.faction)}, destroyed wreck"`), node);
+      assert.ok(node.includes(`aria-label="${ship.name}, ${ship.faction}, destroyed wreck"`), node);
+      assert.ok(!hullLabel(field, id).includes(factionText(ship.faction)), 'wreck accessible names omit decorative faction glyphs');
       assert.ok(!/Captain|orders|stance|heading/.test(node), 'a hulk reports nothing a wreck cannot know');
       continue;
     }
@@ -315,8 +316,10 @@ test('a drone is named as its carrier\'s wing and never as a crewed hull', () =>
 
   const field = renderField(game);
   const carrier = getShip(game, wing.droneOf);
-  assert.equal(hullLabel(field, wing.id), `${wing.name}, ${wing.faction}, ${wing.status}`,
-    'the wing is named after its carrier and reports nothing a drone cannot know');
+  assert.equal(hullLabel(field, wing.id), `${wing.name}, ${wing.faction}, ${wing.status}, unmanned drone`,
+    'the wing is named after its carrier, flagged as an unmanned drone, and reports nothing a drone cannot know');
+  assert.ok(hullDotLabel(read('#minimap').innerHTML, wing.id).includes(', unmanned drone'),
+    'the minimap agrees that the contact is an unmanned drone');
   assert.ok(wing.name.startsWith(`${carrier.name} D`), wing.name);
   assert.match(hullNode(field, wing.id), / drone/, 'the marker still says drone visually');
   assert.ok(!hullLabel(field, wing.id).includes('Captain'),
@@ -334,11 +337,12 @@ test('the minimap names each hull too, as an image rather than a control', () =>
 
   assert.match(dot, /role="img"/, 'a minimap dot is read, not activated');
   assert.doesNotMatch(dot, /<button/);
-  assert.ok(dot.includes(`aria-label="${actor.name}, ${factionText(actor.faction)}, ${actor.status}, command ship, selected"`), dot);
+  assert.ok(dot.includes(`aria-label="${actor.name}, ${actor.faction}, ${actor.status}, selected, command ship"`), dot);
+  assert.ok(!hullDotLabel(minimap, actor.id).includes(factionText(actor.faction)), 'minimap accessible names use bare faction words');
 
   const hulk = minimap.match(/<span class="mini-dot[^>]*data-ship-id="axis-flagship"[\s\S]*?<\/span>/)[0];
   const wreck = getShip(game, 'axis-flagship');
-  assert.ok(hulk.includes(`aria-label="${wreck.name}, ${factionText(wreck.faction)}, destroyed"`), hulk);
+  assert.ok(hulk.includes(`aria-label="${wreck.name}, ${wreck.faction}, destroyed"`), hulk);
   assert.match(hulk, /class="mini-wreck" aria-hidden="true"/, 'the × is decorative; the label already says destroyed');
 
   // Every dot the minimap draws is named, and no dot is hidden from the tree.

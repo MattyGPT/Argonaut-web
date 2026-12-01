@@ -1605,3 +1605,88 @@ test('rendered panels include direct hide buttons and the legend popover include
   renderGame(createGame({ seed: 'chrome-controls-classic', reimagined: false }));
   assert.equal(read('#toggle-objective').hidden, true);
 });
+
+test('replay mode announces locked state and clears stale live battle journal DOM', () => {
+  elements.clear();
+  const game = createGame({ seed: 'replay-clear', reimagined: true });
+  const journal = createJournal('live-war');
+  journal.events.push({
+    battleId: 'live-war', eventId: 'live-war:e1', sequence: 1, simTime: 0,
+    kind: 'action', group: 'your-ship', command: 'phasers', actionId: 'a1',
+    actor: { name: 'Argo', faction: 'Federation' }, target: { name: 'Firebreather', faction: 'Axis' },
+    own: true, detail: 'confirmed', result: 'accepted',
+  });
+  renderGame(game, { journal });
+  assert.match(read('#command-log').innerHTML, /Argo/);
+
+  assert.equal(commandReadiness(game, { playbackLocked: true }), 'Watching replay — commands disabled.');
+  renderGame(game, { journal: null, commandHistory: [], playbackLocked: true });
+  assert.equal(read('#command-log').innerHTML, '');
+  assert.equal(read('#battle-developments-log').innerHTML, '');
+  assert.equal(read('#fleet-journal-log').innerHTML, '');
+  assert.equal(read('#journal-log').innerHTML, '');
+  assert.equal(read('#command-history').hidden, true);
+  assert.match(read('#console').innerHTML, /Watching replay — commands disabled\./);
+  assert.doesNotMatch(read('#console').innerHTML, /data-spectator-action="skip-end"/);
+});
+
+test('journalCardsHtml does not duplicate defeat text inside journal-summary', () => {
+  const html = journalCardsHtml([{
+    id: 'dev-1', sequence: 5, simTime: 1, summary: 'Firebreather surrendered.',
+    defeats: [{ kind: 'surrender', text: 'Firebreather surrendered.', friendlyLoss: false }],
+    lines: ['Firebreather surrendered.'],
+  }], 'development');
+  assert.match(html, /class="journal-defeat"/);
+  assert.doesNotMatch(html, /class="journal-summary"/);
+});
+
+test('observing eliminates per-button observing spam and offers Skip to war end', () => {
+  elements.clear();
+  const game = createGame({ seed: 'spectator-ui', reimagined: true });
+  game.resigned = true;
+  renderGame(game);
+  const html = read('#console').innerHTML;
+  const occurrences = html.match(/Observing — command unavailable\./g) ?? [];
+  assert.equal(occurrences.length, 1, 'readiness banner states Observing once instead of repeating on every button');
+  assert.match(html, /data-spectator-action="skip-end"/);
+  assert.match(html, /Skip to war end/);
+});
+
+test('commanding immobile Xanadu disables Engines with a clear starbase reason', () => {
+  elements.clear();
+  const game = createGame({ seed: 'xanadu-conn', reimagined: true });
+  game.playerShipId = 'xanadu';
+  renderGame(game);
+  const html = read('#console').innerHTML;
+  assert.match(html, /data-command="move" disabled/);
+  assert.match(html, /Xanadu is an immobile starbase\./);
+});
+
+test('Classic mode shows border coordinate ticks and real-time stardate uses simTime + 1', () => {
+  elements.clear();
+  renderGame(createGame({ seed: 'classic-ticks', reimagined: false }));
+  assert.equal(read('#map-coords').hidden, false);
+  assert.match(read('#map-coords').innerHTML, /coord-tick x/);
+  assert.match(read('#map-coords').innerHTML, /100/);
+
+  elements.clear();
+  const rt = createGame({ seed: 'rt-clock', reimagined: true, realtime: true });
+  rt.simTime = 1.4;
+  renderGame(rt);
+  assert.equal(read('#map-coords').hidden, true);
+  assert.equal(read('#turn-readout').textContent, 'Stardate 2.4');
+});
+
+test('console, report, and log escape HTML special characters safely', () => {
+  elements.clear();
+  const game = createGame({ seed: 'xss-check', reimagined: true });
+  getShip(game, 'fed-flagship').name = 'Argo <script>alert(1)</script>';
+  renderGame(game, {
+    report: { title: '<b>Report</b>', lines: ['<img src=x onerror=1>'] },
+    entries: ['<script>boom()</script>'],
+  });
+  assert.doesNotMatch(read('#console').innerHTML, /<script>/);
+  assert.match(read('#console').innerHTML, /&lt;script&gt;/);
+  assert.doesNotMatch(read('#report').innerHTML, /<b>Report<\/b>|<img /);
+  assert.doesNotMatch(read('#log').innerHTML, /<script>boom/);
+});
