@@ -38,7 +38,7 @@
  */
 import { formatJournalEvent, projectJournalRecord } from './battle-journal.js';
 import { detectMemorableMoments } from '../game/moments.js';
-import { scoreWar } from '../game/challenges.js';
+import { encodeChallenge, scoreWar } from '../game/challenges.js';
 
 export const CHRONICLE_VERSION = 1;
 
@@ -331,12 +331,13 @@ export const composeChronicle = (chronicle, { game = null, coda = null, declassi
     });
   }
 
-  const score = game
+  const score = game?.outcome
     ? scoreWar(game, {
       battleId: chronicle?.battleId ?? game.battleRecordState?.battleId ?? null,
       ...(chronicle?.rulesRevision ? { rulesRevision: chronicle.rulesRevision } : {}),
     })
     : null;
+  const challengeCode = score?.challengeCode ?? (game ? encodeChallenge(game) : null);
 
   return {
     war: {
@@ -355,6 +356,7 @@ export const composeChronicle = (chronicle, { game = null, coda = null, declassi
     complete,
     moments,
     score,
+    challengeCode,
     sections,
   };
 };
@@ -368,7 +370,9 @@ export const chronicleText = (composed) => {
     `Ruleset: ${composed.war.ruleset}`,
     composed.war.stardate ? `Stardate reached: ${composed.war.stardate}` : null,
     composed.war.outcome ? `Outcome: ${composed.war.outcome}` : null,
-    composed.score ? `Grade: ${composed.score.grade} (${composed.score.score} pts) · Challenge: ${composed.score.challengeCode} · Checksum: ${composed.score.checksum}` : null,
+    composed.score
+      ? `Grade: ${composed.score.grade} (${composed.score.score} pts) · Challenge: ${composed.score.challengeCode} · Checksum: ${composed.score.checksum}`
+      : composed.challengeCode ? `Challenge: ${composed.challengeCode}` : null,
     composed.complete ? null : 'Note: this account is incomplete; earlier entries exceeded its limit.',
   ].filter(Boolean);
   const body = composed.sections.map((section) => [

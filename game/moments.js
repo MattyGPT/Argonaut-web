@@ -277,10 +277,7 @@ export const detectMemorableMoments = (records, game = null, { declassify = fals
           (rec.targetId && rec.targetId.includes('-derelict'))
           || (game && rec.targetId && getShip(game, rec.targetId)?.encounter?.type === 'derelict'),
         );
-        const isRecapture = Boolean(
-          (rec.targetId && capturedBefore.has(rec.targetId))
-          || (game && rec.targetId && (getShip(game, rec.targetId)?.prize?.times ?? 0) > 1),
-        );
+        const isRecapture = Boolean(rec.targetId && capturedBefore.has(rec.targetId));
         if (rec.targetId) capturedBefore.add(rec.targetId);
         if (isDerelict && !isRecapture) {
           pushMoment({

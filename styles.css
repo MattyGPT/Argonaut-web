@@ -1754,15 +1754,30 @@ body.classic .legend-swatch.stance-evasive { background: #40e0ff; box-shadow: no
    scrolls. Native details retain expansion and keyboard access across redraws. */
 #console { display: flex; flex-direction: column; min-height: 0; }
 #console > .panel-title, .console-primary, .console-readiness, #console > .status { flex: 0 0 auto; }
-#console > .status { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem .6rem; padding: .5rem .75rem; }
-#console .command-identity { grid-column: 1 / -1; }
-#console .status-row { gap: .35rem; padding-bottom: .18rem; align-items: baseline; }
+#console > .status {
+  container-type: inline-size;
+  container-name: console-status;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .26rem .55rem;
+  padding: .44rem .7rem;
+}
+#console .command-identity { grid-column: 1 / -1; flex-wrap: wrap; gap: .15rem .45rem; }
+#console .status-row { min-width: 0; gap: .35rem; padding-bottom: .18rem; align-items: baseline; }
 #console .status-row > span,
 #console .status-meter-head > span { white-space: nowrap; }
 #console .status-row b,
 #console .status-meter-head b { white-space: nowrap; font-variant-numeric: tabular-nums; }
-#console .status-metered { display: grid; gap: .2rem; padding-bottom: .22rem; }
-#console .status-meter-head { display: flex; justify-content: space-between; gap: .35rem; align-items: baseline; }
+#console .status-metered { min-width: 0; display: grid; gap: .2rem; padding-bottom: .22rem; }
+#console .status-meter-head { min-width: 0; display: flex; justify-content: space-between; gap: .35rem; align-items: baseline; }
+@container console-status (max-width: 330px) {
+  #console .status-row:not(.command-identity) { flex-direction: column; align-items: stretch; gap: .05rem; padding-bottom: .16rem; }
+  #console .status-row:not(.command-identity) > span,
+  #console .status-meter-head > span { font-size: .64rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); line-height: 1.1; }
+  #console .status-row:not(.command-identity) > b,
+  #console .status-meter-head > b { text-align: left; font-size: .78rem; line-height: 1.18; }
+  #console .status-metered { gap: .16rem; padding-bottom: .16rem; }
+  #console .status-meter-head { flex-direction: column; align-items: stretch; gap: .04rem; }
+}
 .status-meter {
   position: relative;
   height: 5px;

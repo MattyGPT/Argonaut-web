@@ -3541,15 +3541,58 @@ const challengeShareUrlFor = (code) => {
   }
 };
 
-const renderChronicleScoreCard = (score) => {
+const renderChronicleScoreCard = (score, challengeCode = score?.challengeCode ?? null) => {
   const card = document.querySelector('#chronicle-score-card');
   if (!card) return;
   card.replaceChildren();
-  if (!score) {
+  if (!score && !challengeCode) {
     card.hidden = true;
     return;
   }
   card.hidden = false;
+  const code = score?.challengeCode ?? challengeCode;
+
+  const codeRow = document.createElement('div');
+  codeRow.className = 'score-card-actions';
+  const codeTag = document.createElement('code');
+  codeTag.className = 'score-challenge-code';
+  codeTag.textContent = code;
+  const copyChallengeBtn = document.createElement('button');
+  copyChallengeBtn.type = 'button';
+  copyChallengeBtn.id = 'chronicle-copy-challenge';
+  copyChallengeBtn.className = 'secondary tiny';
+  copyChallengeBtn.textContent = 'Copy challenge link';
+  copyChallengeBtn.addEventListener('click', async () => {
+    const ok = await copyTextSafe(challengeShareUrlFor(code));
+    flashCopyButton(copyChallengeBtn, ok, 'Copy challenge link');
+  });
+  const copyCodeBtn = document.createElement('button');
+  copyCodeBtn.type = 'button';
+  copyCodeBtn.id = 'chronicle-copy-code';
+  copyCodeBtn.className = 'secondary tiny';
+  copyCodeBtn.textContent = 'Copy code';
+  copyCodeBtn.addEventListener('click', async () => {
+    const ok = await copyTextSafe(code);
+    flashCopyButton(copyCodeBtn, ok, 'Copy code');
+  });
+
+  if (!score) {
+    const head = document.createElement('div');
+    head.className = 'score-card-head';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'score-card-title';
+    const title = document.createElement('strong');
+    title.textContent = 'Seed Challenge';
+    const sub = document.createElement('span');
+    sub.className = 'score-card-sub';
+    sub.textContent = 'Final grade and casualty score are recorded once the war concludes.';
+    titleWrap.append(title, sub);
+    head.append(titleWrap);
+    codeRow.append(codeTag, copyChallengeBtn, copyCodeBtn);
+    card.append(head, codeRow);
+    return;
+  }
+
   const head = document.createElement('div');
   head.className = 'score-card-head';
   const grade = document.createElement('span');
@@ -3574,11 +3617,6 @@ const renderChronicleScoreCard = (score) => {
   metrics.className = 'score-card-metrics';
   metrics.textContent = `Federation ${score.casualties.federationSurvived} survived / ${score.casualties.federationLost} lost · Enemies ${score.casualties.enemyDestroyed} destroyed, ${score.casualties.enemyDisabled} disabled · Prizes ${score.prizes.captured} (${score.prizes.held} held) · Scars ${score.scars.marks} · Checksum ${score.checksum}`;
 
-  const codeRow = document.createElement('div');
-  codeRow.className = 'score-card-actions';
-  const codeTag = document.createElement('code');
-  codeTag.className = 'score-challenge-code';
-  codeTag.textContent = score.challengeCode;
   const copyScoreBtn = document.createElement('button');
   copyScoreBtn.type = 'button';
   copyScoreBtn.id = 'chronicle-copy-score';
@@ -3587,24 +3625,6 @@ const renderChronicleScoreCard = (score) => {
   copyScoreBtn.addEventListener('click', async () => {
     const ok = await copyTextSafe(formatScoreText(score));
     flashCopyButton(copyScoreBtn, ok, 'Copy score');
-  });
-  const copyChallengeBtn = document.createElement('button');
-  copyChallengeBtn.type = 'button';
-  copyChallengeBtn.id = 'chronicle-copy-challenge';
-  copyChallengeBtn.className = 'secondary tiny';
-  copyChallengeBtn.textContent = 'Copy challenge link';
-  copyChallengeBtn.addEventListener('click', async () => {
-    const ok = await copyTextSafe(challengeShareUrlFor(score.challengeCode));
-    flashCopyButton(copyChallengeBtn, ok, 'Copy challenge link');
-  });
-  const copyCodeBtn = document.createElement('button');
-  copyCodeBtn.type = 'button';
-  copyCodeBtn.id = 'chronicle-copy-code';
-  copyCodeBtn.className = 'secondary tiny';
-  copyCodeBtn.textContent = 'Copy code';
-  copyCodeBtn.addEventListener('click', async () => {
-    const ok = await copyTextSafe(score.challengeCode);
-    flashCopyButton(copyCodeBtn, ok, 'Copy code');
   });
   codeRow.append(codeTag, copyScoreBtn, copyChallengeBtn, copyCodeBtn);
   card.append(head, metrics, codeRow);
@@ -3624,7 +3644,7 @@ const renderChroniclePanel = () => {
       composed.complete ? null : 'INCOMPLETE — earlier events exceeded the chronicle limit',
     ].filter(Boolean).join(' · ');
   }
-  renderChronicleScoreCard(composed.score);
+  renderChronicleScoreCard(composed.score, composed.challengeCode);
   const body = document.querySelector('#chronicle-body');
   if (body) {
     body.replaceChildren();

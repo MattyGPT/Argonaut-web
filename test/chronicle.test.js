@@ -237,22 +237,30 @@ test('Memorable moments honor snapshotKnowledge mid-war and declassify post-war,
   };
   chronicle = recordChronicle(chronicle, [observedCapture, hiddenCapture]);
 
-  // Mid-war (no outcome): only observed moments appear; hidden fog-of-war capture stays omitted.
+  // Mid-war (no outcome): only observed moments appear; hidden fog-of-war capture stays omitted,
+  // and the graded score card is withheld so omniscient enemy casualties never leak while the
+  // challenge code remains shareable.
   const midWar = composeChronicle(chronicle, { game });
   assert.ok(midWar.moments.some((m) => m.shipIds.includes('axis-cruiser-1')), 'observed prize capture surfaces mid-war');
   assert.ok(!midWar.moments.some((m) => m.shipIds.includes('cabal-cruiser-1')), 'unobserved fog-of-war moment never leaks mid-war');
   assert.ok(section(midWar, 'moments'), 'Memorable moments section renders when highlights exist');
-  assert.ok(midWar.score && /^[SABCD]$/.test(midWar.score.grade), 'verifiable War Score Card grade is composed');
-  assert.ok(midWar.score.checksum && midWar.score.challengeCode, 'score card includes checksum and challenge code');
+  assert.equal(midWar.score, null, 'graded score card is withheld mid-war so enemy casualties do not leak');
+  assert.ok(midWar.challengeCode && midWar.challengeCode.startsWith('ARG1-'), 'challenge code remains available mid-war');
+  assert.match(chronicleText(midWar), /Challenge: ARG1-/);
+  assert.doesNotMatch(chronicleText(midWar), /^Grade:/m);
 
-  // Post-war (outcome set): Tier-D declassification reveals the hidden highlight stamped [Declassified].
+  // Post-war (outcome set): Tier-D declassification reveals the hidden highlight stamped [Declassified]
+  // and composes the verifiable War Score Card.
   const postWar = composeChronicle(chronicle, {
     game: { ...game, outcome: { kind: 'federation-win', message: 'Federation wins.' } },
   });
   const declassified = postWar.moments.find((m) => m.shipIds.includes('cabal-cruiser-1'));
   assert.ok(declassified && declassified.declassified === true, 'post-war declassification uncovers hidden highlight');
   assert.ok(section(postWar, 'moments').lines.some((line) => line.includes('[Declassified]')), 'declassified line is explicitly tagged');
+  assert.ok(postWar.score && /^[SABCD]$/.test(postWar.score.grade), 'verifiable War Score Card grade is composed post-war');
+  assert.ok(postWar.score.checksum && postWar.score.challengeCode, 'post-war score card includes checksum and challenge code');
   assert.match(chronicleText(postWar), /MEMORABLE MOMENTS/);
+  assert.match(chronicleText(postWar), /^Grade: [SABCD] /m);
 
   // Round-trip restore preserves momentRecords and tolerates older saves lacking momentRecords.
   const identity = { seed: chronicle.seed, battleId: chronicle.battleId, rulesRevision: chronicle.rulesRevision };

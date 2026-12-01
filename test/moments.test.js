@@ -191,3 +191,36 @@ test('detectMemorableMoments works end-to-end on real recorded battle-records wi
   const moments = detectMemorableMoments(allRecords, game, { declassify: false });
   assert.ok(moments.some((m) => m.kind === 'prize-capture' && m.shipIds.includes('axis-cruiser-1') && m.declassified === false));
 });
+
+test('detectMemorableMoments classifies only subsequent captures as prize-recapture even when end-of-war prize.times > 1', () => {
+  const argo = shipSnap('fed-flagship', 'Argo', FACTIONS.FEDERATION, { className: 'Battle cruiser', captain: 'Jason' });
+  const fire = shipSnap('axis-flagship', 'Firebreather', FACTIONS.AXIS, { className: 'Battle cruiser', captain: 'Rask' });
+  const grendel = shipSnap('axis-cruiser-1', 'Grendel', FACTIONS.AXIS, { captain: 'Sorel' });
+  const obs = knowledge({ ownAction: true, actorVisible: true, targetVisible: true });
+  const records = [
+    {
+      kind: 'capture', simTime: 3, actorId: argo.id, targetId: grendel.id, actor: argo, target: grendel,
+      payload: { placed: 10, fromFaction: FACTIONS.AXIS, toFaction: FACTIONS.FEDERATION },
+      knowledge: obs,
+    },
+    {
+      kind: 'capture', simTime: 5, actorId: fire.id, targetId: grendel.id, actor: fire, target: { ...grendel, faction: FACTIONS.FEDERATION },
+      payload: { placed: 10, fromFaction: FACTIONS.FEDERATION, toFaction: FACTIONS.AXIS },
+      knowledge: knowledge({ actorVisible: true, targetVisible: true }),
+    },
+  ];
+  const baseGame = createGame({ seed: 'moments-recapture', reimagined: true, loadout: defaultLoadout() });
+  const endGame = {
+    ...baseGame,
+    turn: 8,
+    outcome: { kind: 'federation-win', message: 'The Federation has triumphed.' },
+    ships: baseGame.ships.map((ship) => (ship.id === 'axis-cruiser-1'
+      ? { ...ship, prize: { times: 2, originalFaction: FACTIONS.AXIS, takenFrom: FACTIONS.FEDERATION, takenBy: fire.id, turn: 5 } }
+      : ship)),
+  };
+  const captures = detectMemorableMoments(records, endGame, { declassify: true })
+    .filter((m) => m.kind === 'prize-capture' || m.kind === 'prize-recapture');
+  assert.equal(captures.length, 2);
+  assert.equal(captures[0].kind, 'prize-capture', 'first capture stays prize-capture even with final prize.times === 2');
+  assert.equal(captures[1].kind, 'prize-recapture', 'second capture of the same hull is prize-recapture');
+});

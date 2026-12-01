@@ -64,6 +64,7 @@ try {
           break;
         case 'report': await open(page, 'details[data-console-key="systems"]'); await page.locator('[data-command="rollcall"]').click(); break;
       }
+      await page.mouse.move(0, 0);
       await ready(page);
       const selector = scene.selector === 'veteran' ? `#service-${facts.veteranId}` : scene.selector;
       const target = selector ? page.locator(selector) : page.locator('body');
